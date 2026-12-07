@@ -25,6 +25,12 @@ from normalizer.paths import (
     get_folder_depth,
     slugify_filename,
 )
+from normalizer.plugins import (
+    DEFAULT_PLUGINS_DIR,
+    PluginContext,
+    apply_mutating_plugins,
+    load_mutating_plugins,
+)
 from normalizer.transformer import (
     build_folder_manifest,
     normalize_alertrule,
@@ -200,18 +206,24 @@ def reconcile_data_directory(
     data_root: Path,
     max_depth: int = MAX_GRAFANA_FOLDER_DEPTH,
     dry_run: bool = False,
+    plugins_dir: Path | None = DEFAULT_PLUGINS_DIR,
 ) -> ReconcileResult:
     """
     Przeprowadza pełną normalizację i walidację katalogu `data/`:
     1. Sprawdza limit zagnieżdżeń folderów Grafany (max 4 poziomy) i ignoruje głębsze katalogi z ostrzeżeniem.
     2. Wykrywa kolizje nazw zasobów w tym samym folderze (odróżniając aktualizację od kolizji).
-    3. Zapisuje kanoniczne manifesty `d-<slug>.yaml` i `a-<slug>.yaml` oraz usuwa surowe pliki eksportów.
+    3. Transformuje i uruchamia wtyczki mutujące (`mutating/*.py` w kolejności alfabetycznej), zapisuje
+       kanoniczne manifesty `d-<slug>.yaml` / `a-<slug>.yaml` / `r-<slug>.yaml` i usuwa surowe eksporty.
     4. Tworzy brakujące `folder.yaml` (idąc od dołu do góry: L4 -> L1) oraz kasuje puste `folder.yaml`.
     """
     data_root = data_root.resolve()
     result = ReconcileResult()
     if not data_root.exists():
         return result
+
+    mutating_plugins = (
+        load_mutating_plugins(plugins_dir, result.issues) if plugins_dir is not None else []
+    )
 
     # KROK 0: Sprawdzenie czy użytkownik nie wrzucił przez pomyłkę dashboardu/alertu bezpośrednio do głównego `data/`
     for root_file in sorted([f for f in data_root.iterdir() if f.is_file()]):
@@ -343,20 +355,41 @@ def reconcile_data_directory(
                         )
                     )
 
-        # Transformacja zwycięskich zasobów do formatu GCX
+        # Transformacja zwycięskich zasobów do formatu GCX oraz uruchomienie wtyczek mutujących
         normalized_to_write: list[tuple[Path, dict[str, Any], _CandidateResource]] = []
+        folder_segments = tuple(canonical_path.split("/"))
 
         for winner in winners:
             target_path = folder_dir / winner.target_filename
             if winner.is_alert:
-                alert_uid = generate_uid("a", canonical_path, winner.title)
-                manifest = normalize_alertrule(winner.source_file, folder_uid, alert_uid)
+                res_kind = "AlertRule"
+                res_uid = generate_uid("a", canonical_path, winner.title)
+                manifest = normalize_alertrule(winner.source_file, folder_uid, res_uid)
             elif winner.is_recording:
-                rec_uid = generate_uid("r", canonical_path, winner.title)
-                manifest = normalize_recordingrule(winner.source_file, folder_uid, rec_uid)
+                res_kind = "RecordingRule"
+                res_uid = generate_uid("r", canonical_path, winner.title)
+                manifest = normalize_recordingrule(winner.source_file, folder_uid, res_uid)
             else:
-                dashboard_uid = generate_uid("d", canonical_path, winner.title)
-                manifest = normalize_dashboard(winner.source_file, folder_uid, dashboard_uid)
+                res_kind = "Dashboard"
+                res_uid = generate_uid("d", canonical_path, winner.title)
+                manifest = normalize_dashboard(winner.source_file, folder_uid, res_uid)
+
+            if mutating_plugins:
+                ctx = PluginContext(
+                    kind=res_kind,
+                    name=res_uid,
+                    title=winner.title,
+                    canonical_folder=canonical_path,
+                    folder_segments=folder_segments,
+                    file_path=target_path,
+                )
+                manifest, mutated_ok = apply_mutating_plugins(
+                    manifest, ctx, mutating_plugins, result.issues
+                )
+                if not mutated_ok:
+                    if target_path.exists():
+                        dirs_with_resources.add(folder_dir)
+                    continue
 
             normalized_to_write.append((target_path, manifest, winner))
 

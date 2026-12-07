@@ -84,6 +84,17 @@ def generate_uid(prefix: str, canonical_folder_path: str | None, title: str | No
     return f"{prefix}-{hashed_identity}"
 
 
+def slugify_token(text: str) -> str:
+    """Przekształca dowolny tekst (np. nazwę folderu lub tytuł) w bezpieczny token ASCII (małe litery, słowa oddzielone '-')."""
+    lowered = text.lower().translate(POLISH_TRANSLATION_TABLE)
+    normalized = (
+        unicodedata.normalize("NFKD", lowered)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    return SLUG_CLEANUP_RE.sub("-", normalized).strip("-")
+
+
 def slugify_filename(
     title: str,
     suffix: str = ".yaml",
@@ -93,13 +104,7 @@ def slugify_filename(
     Przekształca tytuł zasobu na bezpieczną nazwę pliku (małe litery, bez polskich znaków, słowa oddzielone '-').
     Jeśli podano `prefix` (np. 'd' dla dashboardu lub 'a' dla alertu), dodaje go na początku: `d-<slug>.yaml`.
     """
-    title_lower = title.lower().translate(POLISH_TRANSLATION_TABLE)
-    title_normalized = (
-        unicodedata.normalize("NFKD", title_lower)
-        .encode("ascii", "ignore")
-        .decode("ascii")
-    )
-    slug = SLUG_CLEANUP_RE.sub("-", title_normalized).strip("-")
+    slug = slugify_token(title)
     if not slug:
         raise ValueError(f"cannot generate valid filename slug from title: {title!r}")
     if prefix:

@@ -15,6 +15,7 @@ from normalizer.planner import (
     build_gcx_delta_commands,
     format_terraform_summary,
 )
+from normalizer.plugins import DEFAULT_PLUGINS_DIR, validate_plan_resources
 from normalizer.reconciler import reconcile_data_directory
 
 
@@ -358,14 +359,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--summary-file", type=Path, default=None, help="Save Markdown summary report to file"
     )
+    parser.add_argument(
+        "--plugins-dir",
+        type=Path,
+        default=None,
+        help="Path to directory containing mutating/ and validating/ plugins",
+    )
+    parser.add_argument(
+        "--no-plugins",
+        action="store_true",
+        help="Disable mutating and validating plugins",
+    )
 
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
     data_root = repo_root / args.data_dir
+    plugins_dir: Path | None = (
+        None
+        if args.no_plugins
+        else (args.plugins_dir.resolve() if args.plugins_dir else DEFAULT_PLUGINS_DIR)
+    )
 
     if args.mode == "plan":
-        # 1. Normalizacja plików w katalogu grafana/
-        rec_result = reconcile_data_directory(data_root, dry_run=False)
+        # 1. Normalizacja plików w katalogu grafana/ (wraz z wtyczkami mutating/*.py)
+        rec_result = reconcile_data_directory(
+            data_root,
+            dry_run=False,
+            plugins_dir=plugins_dir,
+        )
         # 2. Wyliczenie planu zmian względem base_ref
         plan = build_delta_plan(
             repo_root=repo_root,
@@ -375,6 +396,13 @@ def main(argv: list[str] | None = None) -> int:
             issues=rec_result.issues,
             full_push=args.full_push,
         )
+        # 3. Uruchomienie wtyczek validating/*.py wyłącznie dla zmienionych zasobów (CREATE / UPDATE)
+        if plugins_dir is not None:
+            validate_plan_resources(
+                plan=plan,
+                repo_root=repo_root,
+                plugins_dir=plugins_dir,
+            )
         summary_md = format_terraform_summary(plan, is_apply=False)
         _write_summary(summary_md, args.summary_file)
 

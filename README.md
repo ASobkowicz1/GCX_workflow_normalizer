@@ -44,7 +44,11 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 │   ├── reconciler.py                   # Silnik normalizacji plików, deterministycznych UID i drzewa folderów
 │   ├── parser.py                       # Parsowanie manifestów Kubernetes oraz dashboardów JSON
 │   ├── paths.py                        # Walidacja ścieżek i głębokości folderów (maks. 4 poziomy)
-│   └── models.py                       # Dataklasy i typy
+│   ├── models.py                       # Dataklasy i typy
+│   └── plugins/                        # Dynamiczny system wtyczek CI (ładowanych alfabetycznie)
+│       ├── loader.py                   # Loader i kontekst zasobu (PluginContext)
+│       ├── mutating/                   # Wtyczki wzbogacające manifest (np. 01_dashboard_folder_tags.py)
+│       └── validating/                 # Wtyczki kontroli jakości zasobów zmienionych w PR
 ├── tests/                              # Zestaw testów jednostkowych (pytest)
 └── grafana-live-sync/                  # Osobne narzędzie audytu/synchronizacji ze stanem żywym (własne README.md)
 ```
@@ -83,6 +87,36 @@ python3 -m normalizer plan --repo-root . --data-dir example_repo/data --skip-gcx
 ### 6. Uruchomienie testów jednostkowych
 ```bash
 pytest -v
+```
+
+---
+
+## 🧩 Wtyczki CI (`mutating` & `validating`)
+
+`normalizer` automatycznie wykrywa i uruchamia pliki `*.py` w kolejności **alfabetycznej** w dwóch fazach (pliki zaczynające się od `_` są pomijane — służą jako szablony lub nieaktywne wtyczki):
+
+1. **`normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
+   - `<env> Applications/<App>` (lub `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
+   - `<env> Infrastructure/<Cloud>` (lub `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
+2. **`normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
+
+Przykład nowej wtyczki walidującej (np. `normalizer/plugins/validating/01_alertrule_quality.py`, wzorowanej na [`_example_alertrule_quality.py`](normalizer/plugins/validating/_example_alertrule_quality.py)):
+
+```python
+from typing import Any
+from normalizer.models import ValidationIssue
+from normalizer.plugins import PluginContext
+
+def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIssue]:
+    if ctx.kind != "AlertRule":
+        return []
+    raw_spec = manifest.get("spec")
+    spec: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
+    raw_labels = spec.get("labels")
+    labels: dict[str, Any] = raw_labels if isinstance(raw_labels, dict) else {}
+    if not str(labels.get("severity", "")).strip():
+        return [ctx.error("AlertRule must define spec.labels.severity")]
+    return []
 ```
 
 ---
