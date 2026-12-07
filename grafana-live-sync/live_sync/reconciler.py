@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -18,7 +16,7 @@ from live_sync.models import (
     ReconcileResult,
     ValidationIssue,
 )
-from live_sync.parser import detect_and_parse
+from live_sync.parser import detect_and_parse, dump_yaml
 from live_sync.paths import (
     generate_uid,
     get_canonical_folder_path,
@@ -186,7 +184,7 @@ def _expand_parsed_file_to_candidates(
 
 def _write_yaml_if_changed(target_path: Path, manifest: dict[str, Any], dry_run: bool) -> bool:
     """Zapisuje plik YAML na dysk wyłącznie wtedy, gdy jego treść uległa zmianie (gwarancja idempotentności)."""
-    rendered = yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True)
+    rendered = dump_yaml(manifest)
     if target_path.exists():
         existing = target_path.read_text(encoding="utf-8")
         if existing == rendered:

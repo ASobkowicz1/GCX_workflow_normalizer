@@ -1,6 +1,6 @@
 # Grafana Observability as Code (GCX GitOps Workflow)
 
-Produkcyjne środowisko GitOps do zarządzania zasobami Grafany (Dashboardy, Foldery wielopoziomowe L1–L4, Alert Rules oraz Recording Rules) przy użyciu oficjalnego narzędzia **Grafana CLI (`gcx`)**, silnika normalizacji w Pythonie (`normalizer`) oraz **GitHub Actions**.
+Produkcyjne środowisko GitOps do zarządzania zasobami Grafany (Dashboardy, Foldery wielopoziomowe: folder główny + maks. 4 poziomy zagnieżdżonych podfolderów, Alert Rules oraz Recording Rules) przy użyciu oficjalnego narzędzia **Grafana CLI (`gcx`)**, silnika normalizacji w Pythonie (`normalizer`) oraz **GitHub Actions**.
 
 ---
 
@@ -39,16 +39,17 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 │           ├── folder.yaml
 │           └── d-active-users.yaml
 ├── normalizer/                         # Główny pakiet produkcyjny GitOps
-│   ├── cli.py                          # Punkt wejścia (tryby: plan, deploy, flaga --full-push)
+│   ├── cli.py                          # Punkt wejścia (tryby: plan, deploy; flagi: --full-push, --plugins-dir, --no-plugins)
 │   ├── planner.py                      # Budowanie delty Git, kolejkowanie komend GCX i raport Terraform-style
 │   ├── reconciler.py                   # Silnik normalizacji plików, deterministycznych UID i drzewa folderów
-│   ├── parser.py                       # Parsowanie manifestów Kubernetes oraz dashboardów JSON
-│   ├── paths.py                        # Walidacja ścieżek i głębokości folderów (maks. 4 poziomy)
+│   ├── transformer.py                  # Konwersja zasobów do kanonicznych manifestów API Grafany (v1 / v2 / v1beta1)
+│   ├── parser.py                       # Szybkie parsowanie JSON/YAML (CSafeLoader / CSafeDumper) i detekcja typów plików
+│   ├── paths.py                        # Kanonizacja ścieżek, slugi i walidacja głębokości (folder główny + maks. 4 podfoldery)
 │   ├── models.py                       # Dataklasy i typy
 │   └── plugins/                        # Dynamiczny system wtyczek CI (ładowanych alfabetycznie)
 │       ├── loader.py                   # Loader i kontekst zasobu (PluginContext)
 │       ├── mutating/                   # Wtyczki wzbogacające manifest (np. 01_dashboard_folder_tags.py)
-│       └── validating/                 # Wtyczki kontroli jakości zasobów zmienionych w PR
+│       └── validating/                 # Wtyczki kontroli jakości zasobów z PR (np. szablon _example_alertrule_quality.py)
 ├── tests/                              # Zestaw testów jednostkowych (pytest)
 └── grafana-live-sync/                  # Osobne narzędzie audytu/synchronizacji ze stanem żywym (własne README.md)
 ```
@@ -59,12 +60,17 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 
 ### 1. Wymagania
 - Python $\ge$ 3.10
-- Zainstalowane zależności: `pip install pyyaml pytest`
+- Zainstalowane zależności przez `uv sync` (lub `pip install pyyaml pytest ruff`)
 - Binarka `gcx` (opcjonalnie, jeśli chcesz uruchomić walidację serwerową)
 
-### 2. Tryb Plan (normalizacja + walidacja + podsumowanie zmian)
+### 2. Tryb Plan (normalizacja + wtyczki + walidacja + podsumowanie zmian)
 ```bash
 python3 -m normalizer plan --repo-root . --data-dir grafana --base-ref origin/prd --gcx-bin gcx
+```
+
+Opcjonalnie można wskazać własny katalog wtyczek (`--plugins-dir`) lub całkowicie je wyłączyć (`--no-plugins`):
+```bash
+python3 -m normalizer plan --repo-root . --data-dir grafana --base-ref HEAD --plugins-dir ./my_plugins --skip-gcx
 ```
 
 ### 3. Tryb Deploy (wdrożenie delty po scaleniu)
@@ -78,15 +84,19 @@ Wypycha 100% plików z repozytorium do Grafany (bez usuwania czegokolwiek). Przy
 python3 -m normalizer deploy --repo-root . --data-dir grafana --full-push --gcx-bin gcx
 ```
 
-### 5. Testowanie lokalne na katalogu przykładowym (`example_repo`)
+### 5. Testowanie lokalne na katalogu przykładowym (`example_repo/grafana`)
 Możesz przetestować działanie planera na załączonych danych przykładowych:
 ```bash
-python3 -m normalizer plan --repo-root . --data-dir example_repo/data --skip-gcx
+python3 -m normalizer plan --repo-root . --data-dir example_repo/grafana --base-ref HEAD --skip-gcx
 ```
 
-### 6. Uruchomienie testów jednostkowych
+### 6. Testy jednostkowe i linter (`pytest` & `ruff`)
 ```bash
-pytest -v
+uv run pytest -v
+```
+
+```bash
+uv run ruff check normalizer grafana-live-sync tests
 ```
 
 ---
@@ -147,26 +157,14 @@ def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIss
 
 ---
 
-## 🧪 Przykłady wywołań w terminalu
+## 🔄 Audyt dryfu na żywo (`grafana-live-sync`)
 
-### 1. Główny silnik GitOps (`normalizer`):
+Szczegółowa dokumentacja niezależnego narzędzia synchronizacji ze stanem żywym znajduje się w [`grafana-live-sync/README.md`](grafana-live-sync/README.md). Podstawowe wywołania:
+
 ```bash
-# Tryb Plan (normalizacja + walidacja + podsumowanie Terraform-style)
-python3 -m normalizer plan --repo-root . --data-dir grafana --base-ref origin/prd --gcx-bin gcx
-
-# Tryb Deploy (wdrożenie delty po scaleniu)
-python3 -m normalizer deploy --repo-root . --data-dir grafana --base-ref HEAD~1 --target-ref HEAD --gcx-bin gcx
-
-# Bootstrap / Disaster Recovery (pełny push bez kasowania)
-python3 -m normalizer deploy --repo-root . --data-dir grafana --full-push --gcx-bin gcx
+python3 grafana-live-sync/live_sync/cli.py plan --repo-root . --data-dir grafana --gcx-bin gcx --summary-file plan.md
 ```
 
-### 2. Narzędzie audytu driftu (`grafana-live-sync`):
 ```bash
-# Audyt driftu (Plan / Dry-Run względem żywej Grafany)
-python3 grafana-live-sync/live_sync/cli.py plan --repo-root . --data-dir grafana --gcx-bin gcx --summary-file plan.md
-
-# Naprawa driftu (Deploy / Reconcile)
 python3 grafana-live-sync/live_sync/cli.py deploy --repo-root . --data-dir grafana --gcx-bin gcx --summary-file plan.md
 ```
-   

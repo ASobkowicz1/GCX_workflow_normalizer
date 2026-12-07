@@ -327,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
         "mode",
         choices=["plan", "deploy"],
         help=(
-            "plan: normalize files in grafana/, validate rules and generate diff plan (gcx validate)"
+            "plan: normalize files in grafana/, validate rules and generate diff plan (gcx validate); "
             "deploy: deploy delta changes after merge using normalized files (gcx push / delete)"
         ),
     )

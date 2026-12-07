@@ -16,6 +16,7 @@ from normalizer.models import (
     PlanActionType,
     ValidationIssue,
 )
+from normalizer.parser import load_yaml
 
 DEFAULT_PLUGINS_DIR = Path(__file__).resolve().parent
 
@@ -259,7 +260,7 @@ def validate_plan_resources(
             continue
 
         try:
-            raw_data = yaml.safe_load(abs_path.read_text(encoding="utf-8"))
+            raw_data = load_yaml(abs_path.read_text(encoding="utf-8"))
         except (OSError, yaml.YAMLError):
             continue
 

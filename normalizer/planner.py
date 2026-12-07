@@ -4,8 +4,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from normalizer.models import (
     ExecutionPlan,
     FileKind,
@@ -13,7 +11,7 @@ from normalizer.models import (
     PlanItem,
     ValidationIssue,
 )
-from normalizer.parser import detect_and_parse
+from normalizer.parser import detect_and_parse, load_yaml
 from normalizer.paths import get_canonical_folder_path, get_folder_depth, is_managed_uid
 from normalizer.reconciler import MAX_GRAFANA_FOLDER_DEPTH
 
@@ -181,7 +179,7 @@ def build_delta_plan(
                 continue
             try:
                 old_content = _run_git(repo_root, ["show", f"{effective_base}:{rel_repo_path}"])
-                old_data = yaml.safe_load(old_content)
+                old_data = load_yaml(old_content)
             except Exception:
                 continue
 

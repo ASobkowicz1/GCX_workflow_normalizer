@@ -94,23 +94,46 @@ def _convert_ui_data_to_expressions(
             continue
         ref_id = str(item["refId"])
         expr_entry: dict[str, Any] = {"model": item.get("model", {})}
-        if item.get("datasourceUid") and item.get("datasourceUid") != "__expr__":
+        is_expr_ds = item.get("datasourceUid") == "__expr__"
+        if item.get("datasourceUid") and not is_expr_ds:
             expr_entry["datasourceUID"] = item["datasourceUid"]
         if item.get("queryType"):
             expr_entry["queryType"] = item["queryType"]
         rtr = item.get("relativeTimeRange")
-        if isinstance(rtr, dict):
+        if isinstance(rtr, dict) and not is_expr_ds:
             # UI eksportuje sekundy jako liczby całkowite (np. 600), a API k8s oczekuje stringów (np. "600s")
             from_val = rtr.get("from", 0)
             to_val = rtr.get("to", 0)
-            expr_entry["relativeTimeRange"] = {
-                "from": f"{from_val}s" if isinstance(from_val, int) else str(from_val),
-                "to": f"{to_val}s" if isinstance(to_val, int) else str(to_val),
-            }
+            from_str = f"{from_val}s" if isinstance(from_val, int) else str(from_val)
+            to_str = f"{to_val}s" if isinstance(to_val, int) else str(to_val)
+            if not (from_str == "0s" and to_str == "0s"):
+                expr_entry["relativeTimeRange"] = {
+                    "from": from_str,
+                    "to": to_str,
+                }
         if source_ref and ref_id == source_ref:
             expr_entry["source"] = True
         expressions[ref_id] = expr_entry
     return expressions
+
+
+def _extract_first_ui_group_and_rule(
+    raw: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Zwraca pierwszą parę `(group, rule)` z eksportu UI (`apiVersion: 1`), pomijając puste grupy."""
+    raw_groups = raw.get("groups")
+    if not isinstance(raw_groups, list):
+        return None
+    for grp in raw_groups:
+        if not isinstance(grp, dict):
+            continue
+        raw_rules = grp.get("rules")
+        if not isinstance(raw_rules, list):
+            continue
+        for rule in raw_rules:
+            if isinstance(rule, dict):
+                return grp, rule
+    return None
 
 
 def normalize_alertrule(parsed: ParsedFile, folder_uid: str, alert_uid: str) -> dict[str, Any]:
@@ -126,8 +149,10 @@ def normalize_alertrule(parsed: ParsedFile, folder_uid: str, alert_uid: str) -> 
     if isinstance(raw_spec, dict) and raw.get("kind") == "AlertRule":
         spec: dict[str, Any] = raw_spec
     elif "groups" in raw and str(raw.get("apiVersion", "")) == "1":
-        group = raw["groups"][0]
-        rule = group["rules"][0]
+        extracted = _extract_first_ui_group_and_rule(raw)
+        if extracted is None:
+            raise ValueError("alert rule group export contains no valid rules")
+        group, rule = extracted
         interval = group.get("interval", "1m")
         condition_ref = rule.get("condition")
         expressions = _convert_ui_data_to_expressions(rule.get("data", []), source_ref=condition_ref)
@@ -196,8 +221,10 @@ def normalize_recordingrule(
     if isinstance(raw_spec, dict) and raw.get("kind") == "RecordingRule":
         spec: dict[str, Any] = raw_spec
     elif "groups" in raw and str(raw.get("apiVersion", "")) == "1":
-        group = raw["groups"][0]
-        rule = group["rules"][0]
+        extracted = _extract_first_ui_group_and_rule(raw)
+        if extracted is None:
+            raise ValueError("recording rule group export contains no valid rules")
+        group, rule = extracted
         interval = group.get("interval", "1m")
         expressions = _convert_ui_data_to_expressions(rule.get("data", []))
 

@@ -9,27 +9,35 @@ import yaml
 from normalizer.models import FileKind, ParsedFile
 from normalizer.paths import is_managed_uid
 
-IGNORED_EXTENSIONS = {".md", ".txt", ".prom", ".tf", ".sh", ".gitignore", ".gitkeep"}
-IGNORED_FILENAMES = {".DS_Store", "README.md", ".gitkeep", ".gitignore"}
+SUPPORTED_EXTENSIONS = (".json", ".yaml", ".yml")
+_YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_YAML_DUMPER: Any = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+
+def load_yaml(stream: Any) -> Any:
+    """Wczytuje dokument YAML przy użyciu szybkiego parsera C (libyaml) z fallbackiem do czystego Pythona."""
+    return yaml.load(stream, Loader=_YAML_LOADER)
+
+
+def dump_yaml(data: Any) -> str:
+    """Serializuje obiekt do formatu YAML przy użyciu szybkiego dumpera C (libyaml) z fallbackiem do Pythona."""
+    return yaml.dump(data, Dumper=_YAML_DUMPER, sort_keys=False, allow_unicode=True)
 
 
 def detect_and_parse(file_path: Path) -> ParsedFile:
     """
     Wczytuje plik z dysku i rozpoznaje jego typ:
-    - ignoruje pliki niebędące JSON/YAML (np. readme.md),
+    - ignoruje pliki ukryte (zaczynające się od '.') oraz niebędące JSON/YAML (np. readme.md),
     - odróżnia surowe eksporty z Grafana UI od czystych, kanonicznych manifestów GCX,
     - wyciąga tytuł zasobu (title) potrzebny do wygenerowania nazwy pliku i UID.
     """
-    if file_path.name in IGNORED_FILENAMES or file_path.name.startswith("."):
-        return ParsedFile(path=file_path, kind=FileKind.IGNORED)
-
     file_ext = file_path.suffix.lower()
-    if file_ext in IGNORED_EXTENSIONS or file_ext not in (".json", ".yaml", ".yml"):
+    if file_path.name.startswith(".") or file_ext not in SUPPORTED_EXTENSIONS:
         return ParsedFile(path=file_path, kind=FileKind.IGNORED)
 
     try:
         with file_path.open(encoding="utf-8") as file:
-            data = json.load(file) if file_ext == ".json" else yaml.safe_load(file)
+            data = json.load(file) if file_ext == ".json" else load_yaml(file)
     except (OSError, json.JSONDecodeError, yaml.YAMLError) as exc:
         return ParsedFile(path=file_path, kind=FileKind.INVALID, error=str(exc))
 

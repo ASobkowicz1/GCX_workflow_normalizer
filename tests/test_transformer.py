@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from normalizer.models import FileKind, ParsedFile
 from normalizer.parser import detect_and_parse
 from normalizer.transformer import (
@@ -283,3 +285,68 @@ def test_normalize_recordingrule_nested_metric_dict(tmp_path: Path) -> None:
     assert isinstance(res["spec"]["metric"], str)
     assert res["spec"]["targetDatasourceUID"] == "grafanacloud-prom"
     assert res["spec"]["expressions"]["A"]["source"] is True
+
+
+def test_normalize_alertrule_skips_empty_first_group_and_omits_expr_zero_rtr() -> None:
+    """
+    Sprawdza bezpośrednie wywołanie `normalize_alertrule` i `normalize_recordingrule`:
+    1. Pierwsza grupa z pustą tablicą `rules: []` nie powoduje `IndexError`.
+    2. Węzły `__expr__` oraz zakresy `0 -> 0` nie dopisują zbędnego `relativeTimeRange`.
+    3. Eksport ze wszystkimi pustymi grupami zgłasza czytelny `ValueError`.
+    """
+    parsed = ParsedFile(
+        path=Path("multi-group.yaml"),
+        kind=FileKind.RAW_UI_ALERTRULE,
+        data={
+            "apiVersion": 1,
+            "groups": [
+                {"name": "empty", "interval": "1m", "rules": []},
+                {
+                    "name": "active",
+                    "interval": "30s",
+                    "rules": [
+                        {
+                            "title": "High Load",
+                            "condition": "B",
+                            "data": [
+                                {
+                                    "refId": "A",
+                                    "datasourceUid": "prom-1",
+                                    "relativeTimeRange": {"from": 600, "to": 0},
+                                    "model": {"expr": "node_load1 > 4"},
+                                },
+                                {
+                                    "refId": "B",
+                                    "datasourceUid": "__expr__",
+                                    "relativeTimeRange": {"from": 0, "to": 0},
+                                    "model": {"type": "threshold"},
+                                },
+                                {
+                                    "refId": "C",
+                                    "datasourceUid": "prom-1",
+                                    "relativeTimeRange": {"from": 0, "to": 0},
+                                    "model": {"expr": "up"},
+                                },
+                            ],
+                        }
+                    ],
+                },
+            ],
+        },
+    )
+    res = normalize_alertrule(parsed, "f-11111111111111111111", "a-22222222222222222222")
+    assert res["spec"]["title"] == "High Load"
+    assert res["spec"]["trigger"] == {"interval": "30s"}
+    assert res["spec"]["expressions"]["A"]["relativeTimeRange"] == {"from": "600s", "to": "0s"}
+    assert "relativeTimeRange" not in res["spec"]["expressions"]["B"]
+    assert "relativeTimeRange" not in res["spec"]["expressions"]["C"]
+
+    empty_parsed = ParsedFile(
+        path=Path("empty-groups.yaml"),
+        kind=FileKind.RAW_UI_ALERTRULE,
+        data={"apiVersion": 1, "groups": [{"name": "empty", "rules": []}]},
+    )
+    with pytest.raises(ValueError, match="contains no valid rules"):
+        normalize_alertrule(empty_parsed, "f-11111111111111111111", "a-22222222222222222222")
+    with pytest.raises(ValueError, match="contains no valid rules"):
+        normalize_recordingrule(empty_parsed, "f-11111111111111111111", "r-22222222222222222222")

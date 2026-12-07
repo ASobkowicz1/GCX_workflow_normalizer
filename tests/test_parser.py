@@ -1,10 +1,11 @@
 import json
 from pathlib import Path
 
+import pytest
 import yaml
 
 from normalizer.models import FileKind
-from normalizer.parser import detect_and_parse
+from normalizer.parser import detect_and_parse, dump_yaml, load_yaml
 
 
 def test_ignored_non_yaml_json_files(tmp_path: Path) -> None:
@@ -152,3 +153,26 @@ def test_detect_canonical_and_raw_recordingrule(tmp_path: Path) -> None:
     raw_file.write_text(yaml.safe_dump(raw_manifest), encoding="utf-8")
     parsed_raw = detect_and_parse(raw_file)
     assert parsed_raw.kind == FileKind.RAW_UI_RECORDINGRULE
+
+
+def test_fast_yaml_roundtrip_preserves_order_unicode_and_blocks_unsafe_tags() -> None:
+    """
+    Sprawdza `load_yaml` i `dump_yaml` (CSafeLoader / CSafeDumper):
+    1. Zachowanie kolejności kluczy (sort_keys=False) i znaków Unicode (polskie znaki, CO₂e).
+    2. Odrzucanie niebezpiecznych tagów Pythona (`!!python/...`) tak samo jak `yaml.safe_load`.
+    """
+    original = {
+        "apiVersion": "dashboard.grafana.app/v2",
+        "kind": "Dashboard",
+        "metadata": {"name": "d-1234567890abcdef1234"},
+        "spec": {"title": "Emisja CO₂e — Łódź", "tags": ["infra", "azure"]},
+    }
+    rendered = dump_yaml(original)
+    assert "Emisja CO₂e — Łódź" in rendered
+    assert rendered.index("apiVersion:") < rendered.index("kind:") < rendered.index("metadata:")
+
+    reloaded = load_yaml(rendered)
+    assert reloaded == original
+
+    with pytest.raises(yaml.YAMLError):
+        load_yaml("!!python/object/apply:os.system ['echo pwned']")
