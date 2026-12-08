@@ -1,5 +1,5 @@
 [project]
-name = "gcx-workflow-normalizer"
+name = "grafana_normalizer"
 version = "0.1.0"
 description = "GitOps normalizer, validator and Terraform-style delta/live-sync engine for Grafana Cloud (GCX)"
 readme = "README.md"
@@ -12,7 +12,7 @@ dependencies = [
 ]
 
 [project.scripts]
-normalizer = "normalizer.cli:main"
+grafana_normalizer = "grafana_normalizer.cli:main"
 
 [tool.uv]
 package = false
@@ -34,7 +34,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "PTH"]
 ignore = ["E501", "W291", "W292", "W293"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["normalizer", "live_sync"]
+known-first-party = ["grafana_normalizer", "live_sync"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

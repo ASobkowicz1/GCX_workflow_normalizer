@@ -4,8 +4,8 @@ from pathlib import Path
 
 import yaml
 
-from normalizer.models import IssueSeverity
-from normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.models import IssueSeverity
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def test_reconcile_example_repo_copy(tmp_path: Path) -> None:
@@ -339,7 +339,7 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
     """Sprawdza, czy po zmianie CANONICAL_ALERT_API_VERSION istniejące kanoniczne pliki v0alpha1 są aktualizowane do v1beta1."""
     from unittest.mock import patch
 
-    from normalizer.paths import generate_uid
+    from grafana_normalizer.paths import generate_uid
 
     folder = tmp_path / "PRD - Applications"
     folder.mkdir()
@@ -382,7 +382,7 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
     rec_path.write_text(yaml.safe_dump(rec_manifest), encoding="utf-8")
 
     # Symulujemy zmianę wersji kanonicznej na v1beta1
-    with patch("normalizer.transformer.CANONICAL_ALERT_API_VERSION", "rules.alerting.grafana.app/v1beta1"):
+    with patch("grafana_normalizer.transformer.CANONICAL_ALERT_API_VERSION", "rules.alerting.grafana.app/v1beta1"):
         res = reconcile_data_directory(tmp_path)
 
     assert not res.has_errors

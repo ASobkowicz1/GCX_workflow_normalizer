@@ -1,6 +1,6 @@
 # Grafana Observability as Code (GCX GitOps Workflow)
 
-Produkcyjne środowisko GitOps do zarządzania zasobami Grafany (Dashboardy, Foldery wielopoziomowe: folder główny + maks. 4 poziomy zagnieżdżonych podfolderów, Alert Rules oraz Recording Rules) przy użyciu oficjalnego narzędzia **Grafana CLI (`gcx`)**, silnika normalizacji w Pythonie (`normalizer`) oraz **GitHub Actions**.
+Produkcyjne środowisko GitOps do zarządzania zasobami Grafany (Dashboardy, Foldery wielopoziomowe: folder główny + maks. 4 poziomy zagnieżdżonych podfolderów, Alert Rules oraz Recording Rules) przy użyciu oficjalnego narzędzia **Grafana CLI (`gcx`)**, silnika normalizacji w Pythonie (`grafana_normalizer`) oraz **GitHub Actions**.
 
 ---
 
@@ -8,7 +8,7 @@ Produkcyjne środowisko GitOps do zarządzania zasobami Grafany (Dashboardy, Fol
 
 W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chronione przed edycją w UI (brak roli Editor dla użytkowników) oraz wszystkie zmiany przechodzą przez Pull Requesty:
 
-1. **Główny silnik wdrożeniowy (`normalizer/`):**
+1. **Główny silnik wdrożeniowy (`grafana_normalizer/`):**
    - Oparty na precyzyjnym **Git Diff** (wdraża wyłącznie zasoby dotknięte w danym PR lub commicie).
    - **Minimalny blast radius:** zmiana jednego alertu dotyka tylko tego jednego alertu i trwa 2–3 sekundy.
    - **Odporność na błędy (404 Not Found ignore):** jeśli zasób został wcześniej usunięty lub nie istnieje, polecenie `delete` nie przerywa wdrożenia.
@@ -16,7 +16,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 
 2. **Czyste i bezobsługowe flow dla programisty (PR & Squash Merge):**
    - Programista wrzuca surowy plik JSON lub YAML i tworzy PR. Nie instaluje lokalnie Pythona ani `gcx`.
-   - GitHub Actions w **jednym przebiegu** porządkuje pliki, tworzy commit bota (`chore(normalizer): normalize ...`), nadaje mu status `success` przez GitHub API (brak blokady branch protection i brak drugiego przebiegu CI) oraz wkleja plan zmian do komentarza PR.
+   - GitHub Actions w **jednym przebiegu** porządkuje pliki, tworzy commit bota (`chore(grafana_normalizer): normalize ...`), nadaje mu status `success` przez GitHub API (brak blokady branch protection i brak drugiego przebiegu CI) oraz wkleja plan zmian do komentarza PR.
    - Scalenie do brancha docelowego (`prd`, `dev`, `tech`) odbywa się wyłącznie metodą **Squash and merge**, dzięki czemu do historii produkcyjnej trafia dokładnie jeden czysty commit.
 
 ---
@@ -38,7 +38,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 │       └── Usage/
 │           ├── folder.yaml
 │           └── d-active-users.yaml
-├── normalizer/                         # Główny pakiet produkcyjny GitOps
+├── grafana_normalizer/                 # Główny pakiet produkcyjny GitOps
 │   ├── cli.py                          # Punkt wejścia (tryby: plan, deploy; flagi: --full-push, --plugins-dir, --no-plugins)
 │   ├── planner.py                      # Budowanie delty Git, kolejkowanie komend GCX i raport Terraform-style
 │   ├── reconciler.py                   # Silnik normalizacji plików, deterministycznych UID i drzewa folderów
@@ -65,29 +65,29 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 
 ### 2. Tryb Plan (normalizacja + wtyczki + walidacja + podsumowanie zmian)
 ```bash
-python3 -m normalizer plan --repo-root . --data-dir grafana --base-ref origin/prd --gcx-bin gcx
+python3 -m grafana_normalizer plan --repo-root . --data-dir grafana --base-ref origin/prd --gcx-bin gcx
 ```
 
 Opcjonalnie można wskazać własny katalog wtyczek (`--plugins-dir`) lub całkowicie je wyłączyć (`--no-plugins`):
 ```bash
-python3 -m normalizer plan --repo-root . --data-dir grafana --base-ref HEAD --plugins-dir ./my_plugins --skip-gcx
+python3 -m grafana_normalizer plan --repo-root . --data-dir grafana --base-ref HEAD --plugins-dir ./my_plugins --skip-gcx
 ```
 
 ### 3. Tryb Deploy (wdrożenie delty po scaleniu)
 ```bash
-python3 -m normalizer deploy --repo-root . --data-dir grafana --base-ref HEAD~1 --target-ref HEAD --gcx-bin gcx
+python3 -m grafana_normalizer deploy --repo-root . --data-dir grafana --base-ref HEAD~1 --target-ref HEAD --gcx-bin gcx
 ```
 
 ### 4. Wymuszenie pełnego wypchnięcia zasobów (`--full-push`)
 Wypycha 100% plików z repozytorium do Grafany (bez usuwania czegokolwiek). Przydatne przy onboardingu lub Disaster Recovery:
 ```bash
-python3 -m normalizer deploy --repo-root . --data-dir grafana --full-push --gcx-bin gcx
+python3 -m grafana_normalizer deploy --repo-root . --data-dir grafana --full-push --gcx-bin gcx
 ```
 
 ### 5. Testowanie lokalne na katalogu przykładowym (`example_repo/grafana`)
 Możesz przetestować działanie planera na załączonych danych przykładowych:
 ```bash
-python3 -m normalizer plan --repo-root . --data-dir example_repo/grafana --base-ref HEAD --skip-gcx
+python3 -m grafana_normalizer plan --repo-root . --data-dir example_repo/grafana --base-ref HEAD --skip-gcx
 ```
 
 ### 6. Testy jednostkowe i linter (`pytest` & `ruff`)
@@ -96,26 +96,26 @@ uv run pytest -v
 ```
 
 ```bash
-uv run ruff check normalizer grafana-live-sync tests
+uv run ruff check grafana_normalizer grafana-live-sync tests
 ```
 
 ---
 
 ## 🧩 Wtyczki CI (`mutating` & `validating`)
 
-`normalizer` automatycznie wykrywa i uruchamia pliki `*.py` w kolejności **alfabetycznej** w dwóch fazach (pliki zaczynające się od `_` są pomijane — służą jako szablony lub nieaktywne wtyczki):
+`grafana_normalizer` automatycznie wykrywa i uruchamia pliki `*.py` w kolejności **alfabetycznej** w dwóch fazach (pliki zaczynające się od `_` są pomijane — służą jako szablony lub nieaktywne wtyczki):
 
-1. **`normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
+1. **`grafana_normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
    - `<env> Applications/<App>` (lub `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
    - `<env> Infrastructure/<Cloud>` (lub `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
-2. **`normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
+2. **`grafana_normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
 
-Przykład nowej wtyczki walidującej (np. `normalizer/plugins/validating/01_alertrule_quality.py`, wzorowanej na [`_example_alertrule_quality.py`](normalizer/plugins/validating/_example_alertrule_quality.py)):
+Przykład nowej wtyczki walidującej (np. `grafana_normalizer/plugins/validating/01_alertrule_quality.py`, wzorowanej na [`_example_alertrule_quality.py`](grafana_normalizer/plugins/validating/_example_alertrule_quality.py)):
 
 ```python
 from typing import Any
-from normalizer.models import ValidationIssue
-from normalizer.plugins import PluginContext
+from grafana_normalizer.models import ValidationIssue
+from grafana_normalizer.plugins import PluginContext
 
 def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIssue]:
     if ctx.kind != "AlertRule":

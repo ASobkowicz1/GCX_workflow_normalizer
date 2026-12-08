@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from normalizer.models import FileKind, ParsedFile
-from normalizer.parser import detect_and_parse
-from normalizer.transformer import (
+from grafana_normalizer.models import FileKind, ParsedFile
+from grafana_normalizer.parser import detect_and_parse
+from grafana_normalizer.transformer import (
     CANONICAL_ALERT_API_VERSION,
     build_folder_manifest,
     normalize_alertrule,

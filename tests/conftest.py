@@ -1,4 +1,4 @@
-"""Konfiguracja środowiska testowego pytest dla pakietów normalizer oraz live_sync."""
+"""Konfiguracja środowiska testowego pytest dla pakietów grafana_normalizer oraz live_sync."""
 
 import sys
 from pathlib import Path

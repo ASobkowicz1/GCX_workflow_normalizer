@@ -10,13 +10,13 @@ from typing import Any
 
 import yaml
 
-from normalizer.models import (
+from grafana_normalizer.models import (
     ExecutionPlan,
     IssueSeverity,
     PlanActionType,
     ValidationIssue,
 )
-from normalizer.parser import load_yaml
+from grafana_normalizer.parser import load_yaml
 
 DEFAULT_PLUGINS_DIR = Path(__file__).resolve().parent
 
@@ -82,7 +82,7 @@ def _discover_plugin_files(directory: Path) -> list[Path]:
 
 def _load_plugin_module(plugin_path: Path, phase: str) -> ModuleType:
     """Dynamicznie ładuje pojedynczy moduł Pythona ze wskazanej ścieżki bez zaśmiecania `sys.modules`."""
-    module_name = f"normalizer_plugin_{phase}_{plugin_path.stem}"
+    module_name = f"grafana_normalizer_plugin_{phase}_{plugin_path.stem}"
     spec = importlib.util.spec_from_file_location(module_name, plugin_path)
     if spec is None or spec.loader is None:
         raise ImportError(f"cannot create module spec for {plugin_path}")

@@ -1,4 +1,4 @@
-"""Zestaw testów sprawdzających edge-case'y oraz nietypowe akcje użytkownika w głównym silniku GitOps (normalizer)."""
+"""Zestaw testów sprawdzających edge-case'y oraz nietypowe akcje użytkownika w głównym silniku GitOps (grafana_normalizer)."""
 
 import json
 import subprocess
@@ -7,17 +7,17 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 
-from normalizer.cli import (
+from grafana_normalizer.cli import (
     _execute_commands,
     _extract_error_detail,
     _filter_gcx_output,
     _format_command_header,
 )
-from normalizer.models import FileKind, IssueSeverity, PlanActionType
-from normalizer.parser import detect_and_parse
-from normalizer.paths import slugify_filename
-from normalizer.planner import build_delta_plan, build_gcx_delta_commands
-from normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.models import FileKind, IssueSeverity, PlanActionType
+from grafana_normalizer.parser import detect_and_parse
+from grafana_normalizer.paths import slugify_filename
+from grafana_normalizer.planner import build_delta_plan, build_gcx_delta_commands
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def _git(repo: Path, *args: str) -> None:

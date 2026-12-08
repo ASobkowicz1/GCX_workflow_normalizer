@@ -4,16 +4,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from normalizer.models import (
+from grafana_normalizer.models import (
     ExecutionPlan,
     FileKind,
     PlanActionType,
     PlanItem,
     ValidationIssue,
 )
-from normalizer.parser import detect_and_parse, load_yaml
-from normalizer.paths import get_canonical_folder_path, get_folder_depth, is_managed_uid
-from normalizer.reconciler import MAX_GRAFANA_FOLDER_DEPTH
+from grafana_normalizer.parser import detect_and_parse, load_yaml
+from grafana_normalizer.paths import get_canonical_folder_path, get_folder_depth, is_managed_uid
+from grafana_normalizer.reconciler import MAX_GRAFANA_FOLDER_DEPTH
 
 # Stały identyfikator pustego drzewa w Git (używany gdy github.event.before to 40 zer lub brak rodzica)
 GIT_EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"

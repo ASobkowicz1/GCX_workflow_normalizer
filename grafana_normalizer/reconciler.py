@@ -1,4 +1,4 @@
-"""Moduł uzgadniający stan katalogu `data/`: normalizacja plików do `d-*.yaml` / `a-*.yaml` oraz budowa `folder.yaml`."""
+"""Moduł uzgadniający stan katalogu `data/`: normalizacja plików do `d-*.yaml` / `a-*.yaml` / `r-*.yaml` oraz budowa `folder.yaml`."""
 
 import contextlib
 import sys
@@ -9,27 +9,27 @@ from typing import Any
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from normalizer.models import (
+from grafana_normalizer.models import (
     FileKind,
     IssueSeverity,
     ParsedFile,
     ReconcileResult,
     ValidationIssue,
 )
-from normalizer.parser import detect_and_parse, dump_yaml
-from normalizer.paths import (
+from grafana_normalizer.parser import detect_and_parse, dump_yaml
+from grafana_normalizer.paths import (
     generate_uid,
     get_canonical_folder_path,
     get_folder_depth,
     slugify_filename,
 )
-from normalizer.plugins import (
+from grafana_normalizer.plugins import (
     DEFAULT_PLUGINS_DIR,
     PluginContext,
     apply_mutating_plugins,
     load_mutating_plugins,
 )
-from normalizer.transformer import (
+from grafana_normalizer.transformer import (
     build_folder_manifest,
     normalize_alertrule,
     normalize_dashboard,

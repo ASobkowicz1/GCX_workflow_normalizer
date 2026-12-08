@@ -21,7 +21,7 @@ on:
   push:
     paths:
       - "grafana/**"
-      - "normalizer/**"
+      - "grafana_normalizer/**"
       - ".github/workflows/grafana-observability.yml"
   # 3. Pull Request otwierany do jednego z głównych branchy środowiskowych (prd, dev, tech)
   pull_request:
@@ -31,7 +31,7 @@ on:
       - tech
     paths:
       - "grafana/**"
-      - "normalizer/**"
+      - "grafana_normalizer/**"
       - ".github/workflows/grafana-observability.yml"
 
 # Kolejkowanie wdrożeń (FIFO) per branch, aby dwa szybkie merge'e do prd/dev/tech nie ścigały się na API Grafany
@@ -182,7 +182,7 @@ jobs:
         env:
           BASE_REF: ${{ steps.env_ctx.outputs.BASE_REF }}
         run: |
-          python3 -m normalizer plan \
+          python3 -m grafana_normalizer plan \
             --repo-root . \
             --data-dir grafana \
             --base-ref "${BASE_REF}" \
@@ -199,7 +199,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add grafana/
           if ! git diff --cached --quiet; then
-            git commit -m "chore(normalizer): normalize Grafana resources for ${{ steps.env_ctx.outputs.TARGET_ENV }}"
+            git commit -m "chore(grafana_normalizer): normalize Grafana resources for ${{ steps.env_ctx.outputs.TARGET_ENV }}"
             git push origin HEAD:${{ github.head_ref }}
 
             # Oznacz nowy commit bota statusem SUCCESS w GitHub API (zapobiega blokadzie PR przez Branch Protection):
@@ -260,7 +260,7 @@ jobs:
             echo "⚡ Full push mode enabled - pushing all resources from repository."
           fi
 
-          python3 -m normalizer deploy \
+          python3 -m grafana_normalizer deploy \
             --repo-root . \
             --data-dir grafana \
             --base-ref "${BASE_REF}" \

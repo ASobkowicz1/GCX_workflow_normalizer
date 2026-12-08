@@ -4,8 +4,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from normalizer.models import FileKind
-from normalizer.parser import detect_and_parse, dump_yaml, load_yaml
+from grafana_normalizer.models import FileKind
+from grafana_normalizer.parser import detect_and_parse, dump_yaml, load_yaml
 
 
 def test_ignored_non_yaml_json_files(tmp_path: Path) -> None:

@@ -10,13 +10,13 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from normalizer.planner import (
+from grafana_normalizer.planner import (
     build_delta_plan,
     build_gcx_delta_commands,
     format_terraform_summary,
 )
-from normalizer.plugins import DEFAULT_PLUGINS_DIR, validate_plan_resources
-from normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.plugins import DEFAULT_PLUGINS_DIR, validate_plan_resources
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def _write_summary(markdown: str, output_file: Path | None = None) -> None:
@@ -320,7 +320,7 @@ def _execute_commands(
 def main(argv: list[str] | None = None) -> int:
     """Główny punkt wejścia programu obsługujący argumenty wiersza poleceń."""
     parser = argparse.ArgumentParser(
-        prog="normalizer",
+        prog="grafana_normalizer",
         description="GCX GitOps normalizer & terraform-style git diff deploy",
     )
     parser.add_argument(

@@ -3,8 +3,8 @@
 import re
 from typing import Any
 
-from normalizer.paths import slugify_token
-from normalizer.plugins import PluginContext
+from grafana_normalizer.paths import slugify_token
+from grafana_normalizer.plugins import PluginContext
 
 # Mapowanie głównej kategorii z nazwy folderu L0 na bazowy tag dashboardu
 ROOT_CATEGORY_TAGS: dict[str, str] = {

@@ -6,8 +6,8 @@ from typing import Any
 
 import yaml
 
-from normalizer.models import FileKind, ParsedFile
-from normalizer.paths import is_managed_uid
+from grafana_normalizer.models import FileKind, ParsedFile
+from grafana_normalizer.paths import is_managed_uid
 
 SUPPORTED_EXTENSIONS = (".json", ".yaml", ".yml")
 _YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)

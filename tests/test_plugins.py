@@ -6,9 +6,9 @@ from pathlib import Path
 
 import yaml
 
-from normalizer.cli import main as cli_main
-from normalizer.models import IssueSeverity
-from normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.cli import main as cli_main
+from grafana_normalizer.models import IssueSeverity
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def _git(repo: Path, *args: str) -> None:

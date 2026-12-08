@@ -1,9 +1,9 @@
-"""Transformacja surowych zasobów Grafany (Dashboard, AlertRule, Folder) do kanonicznego formatu GCX 1.7."""
+"""Transformacja surowych zasobów Grafany (Dashboard, AlertRule, RecordingRule, Folder) do kanonicznego formatu GCX."""
 
 import copy
 from typing import Any
 
-from normalizer.models import ParsedFile
+from grafana_normalizer.models import ParsedFile
 
 CANONICAL_ALERT_API_VERSION = "rules.alerting.grafana.app/v1beta1"
 

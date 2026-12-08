@@ -2,13 +2,13 @@ import json
 import subprocess
 from pathlib import Path
 
-from normalizer.models import PlanActionType
-from normalizer.planner import (
+from grafana_normalizer.models import PlanActionType
+from grafana_normalizer.planner import (
     build_delta_plan,
     build_gcx_delta_commands,
     format_terraform_summary,
 )
-from normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def _git(repo: Path, *args: str) -> None:

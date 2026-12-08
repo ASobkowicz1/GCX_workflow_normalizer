@@ -65,7 +65,7 @@ def get_canonical_folder_path(root_path: Path, target_path: Path) -> str | None:
 
 
 def get_folder_depth(canonical_folder_path: str | None) -> int:
-    """Zwraca poziom zagnieżdżenia folderu w Grafanie (1 = folder główny, max 4 w Grafanie)."""
+    """Zwraca poziom zagnieżdżenia folderu w Grafanie (1 = folder główny, max 4 podfoldery w Grafanie)."""
     if not canonical_folder_path:
         return 0
     return canonical_folder_path.count("/") + 1

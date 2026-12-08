@@ -60,8 +60,8 @@ class PlanItem:
     """Pojedynczy element planu zmian wyliczony na podstawie git diff."""
 
     action: PlanActionType
-    kind: str  # "Folder", "Dashboard", "AlertRule"
-    name: str  # metadata.name (deterministyczny UID zasobu w GCX: f-..., d-..., a-...)
+    kind: str  # "Folder", "Dashboard", "AlertRule", "RecordingRule"
+    name: str  # metadata.name (deterministyczny UID zasobu w GCX: f-..., d-..., a-..., r-...)
     title: str
     canonical_folder: str
     repo_path: Path

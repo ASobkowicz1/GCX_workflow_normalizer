@@ -1,6 +1,6 @@
 """Pakiet wtyczek CI (`mutating/` i `validating/`) ładowanych dynamicznie w kolejności alfabetycznej."""
 
-from normalizer.plugins.loader import (
+from grafana_normalizer.plugins.loader import (
     DEFAULT_PLUGINS_DIR,
     LoadedMutator,
     LoadedValidator,

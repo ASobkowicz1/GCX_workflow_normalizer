@@ -9,8 +9,8 @@ i dostosuj wybrane reguły poniżej.
 
 from typing import Any
 
-from normalizer.models import ValidationIssue
-from normalizer.plugins import PluginContext
+from grafana_normalizer.models import ValidationIssue
+from grafana_normalizer.plugins import PluginContext
 
 
 def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIssue]:

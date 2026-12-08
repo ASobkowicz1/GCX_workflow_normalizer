@@ -1,7 +1,7 @@
 import unicodedata
 from pathlib import Path
 
-from normalizer.paths import (
+from grafana_normalizer.paths import (
     generate_uid,
     get_canonical_folder_path,
     get_folder_depth,
