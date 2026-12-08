@@ -256,7 +256,7 @@ jobs:
         run: |
           EXTRA_ARGS=""
           if [ "${FULL_PUSH}" = "true" ]; then
-            EXTRA_ARGS="--full-push"
+            EXTRA_ARGS="--skip-diff"
             echo "⚡ Full push mode enabled - pushing all resources from repository."
           fi
 

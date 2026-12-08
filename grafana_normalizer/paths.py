@@ -58,8 +58,12 @@ def get_canonical_folder_path(root_path: Path, target_path: Path) -> str | None:
     if folder_path == root_path or not folder_path.is_relative_to(root_path):
         return None
 
+    rel_folder = folder_path.relative_to(root_path)
+    if any(part.startswith(".") for part in rel_folder.parts):
+        return None
+
     # Normalizacja separatorów do '/' oraz kodowania znaków Unicode do standardu NFC
-    relative_path = folder_path.relative_to(root_path).as_posix()
+    relative_path = rel_folder.as_posix()
     relative_path_normalized = unicodedata.normalize("NFC", relative_path)
     return relative_path_normalized
 

@@ -7,6 +7,8 @@ import yaml
 from grafana_normalizer.models import FileKind
 from grafana_normalizer.parser import detect_and_parse, dump_yaml, load_yaml
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_ignored_non_yaml_json_files(tmp_path: Path) -> None:
     readme = tmp_path / "readme.md"
@@ -31,7 +33,7 @@ def test_invalid_corrupted_json_or_non_dict(tmp_path: Path) -> None:
 
 
 def test_detect_raw_ui_dashboard_v2_from_example_repo() -> None:
-    path = Path("example_repo/grafana_dirty/PRD - Applications/Series active-1793109192093.json")
+    path = REPO_ROOT / "example_repo/grafana_dirty/PRD - Applications/Series active-1793109192093.json"
     parsed = detect_and_parse(path)
 
     assert parsed.kind == FileKind.RAW_UI_DASHBOARD
@@ -85,8 +87,9 @@ def test_detect_canonical_folder(tmp_path: Path) -> None:
 
 
 def test_detect_raw_ui_alertrule_from_example_repo() -> None:
-    path = Path(
-        "example_repo/grafana_dirty/PRD - Infrastructure/Usage/"
+    path = (
+        REPO_ROOT
+        / "example_repo/grafana_dirty/PRD - Infrastructure/Usage/"
         "modify-export-Usage alerts-cg2hxgz5619fkd-1793109505220.yaml"
     )
     parsed = detect_and_parse(path)

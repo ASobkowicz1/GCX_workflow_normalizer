@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -386,3 +387,96 @@ def test_faulty_plugins_report_validation_errors_without_crashing(tmp_path: Path
     assert "must define a callable 'validate(manifest, ctx)'" in err_md
     assert "Validating plugin '02_crash.py' failed: validator crashed" in err_md
     assert all(issue.severity == IssueSeverity.ERROR for issue in res.issues)
+
+
+def test_skip_diff_offline_on_plain_folder_outside_git(tmp_path: Path) -> None:
+    """
+    Sprawdza tryb `--skip-diff --skip-gcx` na luźnym katalogu całkowicie poza repozytorium Git:
+    - Nie wywołuje żadnego procesu `git` ani `gcx` (w pełni offline).
+    - Normalizuje wszystkie zasoby, uruchamia wtyczki `mutating` i `validating` dla 100% plików w ścieżce.
+    - Ignoruje ukryte katalogi wewnątrz folderu (np. `.venv`, `.vscode`).
+    """
+    loose_dir = tmp_path / "loose_grafana_export"
+    app_dir = loose_dir / "PRD Applications" / "Frontend"
+    app_dir.mkdir(parents=True)
+    hidden_dir = loose_dir / ".vscode"
+    hidden_dir.mkdir()
+    (hidden_dir / "settings.json").write_text('{"editor.tabSize": 2}', encoding="utf-8")
+
+    (app_dir / "raw-dash.json").write_text(
+        json.dumps({"title": "Loose Dashboard", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+    bad_alert = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-alert", "uid": "raw-alert"},
+        "spec": {
+            "title": "Loose Alert",
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
+    (app_dir / "raw-alert.yaml").write_text(yaml.safe_dump(bad_alert), encoding="utf-8")
+
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / "mutating").mkdir(parents=True)
+    (plugins_dir / "validating").mkdir(parents=True)
+    (plugins_dir / "mutating" / "01_tags.py").write_text(
+        "def mutate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        manifest['spec']['tags'] = ['app', 'frontend']\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "validating" / "01_severity.py").write_text(
+        "def validate(manifest, ctx):\n"
+        "    if ctx.kind == 'AlertRule' and not manifest.get('spec', {}).get('labels', {}).get('severity'):\n"
+        "        return [ctx.error('Missing severity label')]\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    summary_fail = tmp_path / "loose_fail.md"
+    with patch("subprocess.run", side_effect=AssertionError("Neither git nor gcx should be spawned")):
+        exit_fail = cli_main(
+            [
+                "plan",
+                "--data-dir",
+                str(loose_dir),
+                "--plugins-dir",
+                str(plugins_dir),
+                "--skip-diff",
+                "--skip-gcx",
+                "--summary-file",
+                str(summary_fail),
+            ]
+        )
+
+    assert exit_fail == 1
+    assert "Missing severity label" in summary_fail.read_text(encoding="utf-8")
+    # Dashboard został znormalizowany i otagowany, folder.yaml powstał, a .vscode nie zostało ruszone
+    dash = yaml.safe_load((app_dir / "d-loose-dashboard.yaml").read_text(encoding="utf-8"))
+    assert dash["spec"]["tags"] == ["app", "frontend"]
+    assert (app_dir / "folder.yaml").exists()
+    assert (hidden_dir / "settings.json").exists()
+
+    # Poprawiamy alert o brakującą etykietę `severity` i ponawiamy pełną walidację offline
+    alert_file = app_dir / "a-loose-alert.yaml"
+    alert_doc = yaml.safe_load(alert_file.read_text(encoding="utf-8"))
+    alert_doc["spec"]["labels"] = {"severity": "warning"}
+    alert_file.write_text(yaml.safe_dump(alert_doc), encoding="utf-8")
+
+    with patch("subprocess.run", side_effect=AssertionError("Neither git nor gcx should be spawned")):
+        exit_ok = cli_main(
+            [
+                "plan",
+                "--data-dir",
+                str(loose_dir),
+                "--plugins-dir",
+                str(plugins_dir),
+                "--skip-diff",
+                "--skip-gcx",
+            ]
+        )
+
+    assert exit_ok == 0

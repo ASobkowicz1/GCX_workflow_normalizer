@@ -348,9 +348,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Target Git ref for deploy mode (e.g. HEAD)",
     )
     parser.add_argument(
-        "--full-push",
+        "--skip-diff",
         action="store_true",
-        help="Force push all files from data directory regardless of diff",
+        help="Process and validate all files in data directory without git diff (works on plain folders outside Git)",
     )
     parser.add_argument("--gcx-bin", default="./gcx", help="Path to gcx binary")
     parser.add_argument(
@@ -387,14 +387,14 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=False,
             plugins_dir=plugins_dir,
         )
-        # 2. Wyliczenie planu zmian względem base_ref
+        # 2. Wyliczenie planu zmian względem base_ref (lub pełny skan dysku przy --skip-diff)
         plan = build_delta_plan(
             repo_root=repo_root,
             data_subdir=args.data_dir,
             base_ref=args.base_ref,
             target_ref=None,
             issues=rec_result.issues,
-            full_push=args.full_push,
+            skip_diff=args.skip_diff,
         )
         # 3. Uruchomienie wtyczek validating/*.py wyłącznie dla zmienionych zasobów (CREATE / UPDATE)
         if plugins_dir is not None:
@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             data_subdir=args.data_dir,
             base_ref=args.base_ref,
             target_ref=target_ref,
-            full_push=args.full_push,
+            skip_diff=args.skip_diff,
         )
         summary_md = format_terraform_summary(plan, is_apply=True)
         _write_summary(summary_md, args.summary_file)

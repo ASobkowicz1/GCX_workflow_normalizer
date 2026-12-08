@@ -7,11 +7,13 @@ import yaml
 from grafana_normalizer.models import IssueSeverity
 from grafana_normalizer.reconciler import reconcile_data_directory
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_reconcile_example_repo_copy(tmp_path: Path) -> None:
     """Kopiuje brudne pliki z example_repo/grafana_dirty do tmp_path i sprawdza pełną normalizację + idempotentność."""
     test_data = tmp_path / "data"
-    shutil.copytree("example_repo/grafana_dirty", test_data)
+    shutil.copytree(REPO_ROOT / "example_repo/grafana_dirty", test_data)
 
     # 1. Pierwsze uruchomienie: normalizacja surowych plików
     res1 = reconcile_data_directory(test_data)

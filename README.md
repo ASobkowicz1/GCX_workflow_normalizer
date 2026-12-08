@@ -12,7 +12,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
    - Oparty na precyzyjnym **Git Diff** (wdraża wyłącznie zasoby dotknięte w danym PR lub commicie).
    - **Minimalny blast radius:** zmiana jednego alertu dotyka tylko tego jednego alertu i trwa 2–3 sekundy.
    - **Odporność na błędy (404 Not Found ignore):** jeśli zasób został wcześniej usunięty lub nie istnieje, polecenie `delete` nie przerywa wdrożenia.
-   - **Bezpiecznik `--full-push`:** możliwość jednorazowego wypchnięcia wszystkich zasobów z repozytorium (np. z poziomu zakładki *Actions* -> *Run workflow* dla nowego stacka lub Disaster Recovery). Nie kasuje zasobów w Grafanie – bezpieczny bootstrap.
+   - **Bezpiecznik `--skip-diff`:** możliwość jednorazowego przetworzenia lub wypchnięcia wszystkich zasobów z katalogu (np. pełny audyt offline z `--skip-gcx`, bootstrap nowego stacka lub Disaster Recovery). Nie kasuje zasobów w Grafanie.
 
 2. **Czyste i bezobsługowe flow dla programisty (PR & Squash Merge):**
    - Programista wrzuca surowy plik JSON lub YAML i tworzy PR. Nie instaluje lokalnie Pythona ani `gcx`.
@@ -39,7 +39,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 │           ├── folder.yaml
 │           └── d-active-users.yaml
 ├── grafana_normalizer/                 # Główny pakiet produkcyjny GitOps
-│   ├── cli.py                          # Punkt wejścia (tryby: plan, deploy; flagi: --full-push, --plugins-dir, --no-plugins)
+│   ├── cli.py                          # Punkt wejścia (tryby: plan, deploy; flagi: --skip-diff, --plugins-dir, --no-plugins)
 │   ├── planner.py                      # Budowanie delty Git, kolejkowanie komend GCX i raport Terraform-style
 │   ├── reconciler.py                   # Silnik normalizacji plików, deterministycznych UID i drzewa folderów
 │   ├── transformer.py                  # Konwersja zasobów do kanonicznych manifestów API Grafany (v1 / v2 / v1beta1)
@@ -73,15 +73,20 @@ Opcjonalnie można wskazać własny katalog wtyczek (`--plugins-dir`) lub całko
 python3 -m grafana_normalizer plan --repo-root . --data-dir grafana --base-ref HEAD --plugins-dir ./my_plugins --skip-gcx
 ```
 
+Pełna normalizacja i walidacja offline **wszystkich** zasobów w ścieżce (bez `git diff` — działa również na luźnym folderze całkowicie poza repozytorium Git):
+```bash
+python3 -m grafana_normalizer plan --data-dir /sciezka/do/folderu --skip-diff --skip-gcx
+```
+
 ### 3. Tryb Deploy (wdrożenie delty po scaleniu)
 ```bash
 python3 -m grafana_normalizer deploy --repo-root . --data-dir grafana --base-ref HEAD~1 --target-ref HEAD --gcx-bin gcx
 ```
 
-### 4. Wymuszenie pełnego wypchnięcia zasobów (`--full-push`)
-Wypycha 100% plików z repozytorium do Grafany (bez usuwania czegokolwiek). Przydatne przy onboardingu lub Disaster Recovery:
+### 4. Wymuszenie pełnego wypchnięcia zasobów (`--skip-diff`)
+Wypycha 100% plików z katalogu do Grafany bez liczenia `git diff` (bez usuwania czegokolwiek). Przydatne przy onboardingu lub Disaster Recovery:
 ```bash
-python3 -m grafana_normalizer deploy --repo-root . --data-dir grafana --full-push --gcx-bin gcx
+python3 -m grafana_normalizer deploy --repo-root . --data-dir grafana --skip-diff --gcx-bin gcx
 ```
 
 ### 5. Testowanie lokalne na katalogu przykładowym (`example_repo/grafana`)

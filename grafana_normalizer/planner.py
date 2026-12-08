@@ -74,18 +74,72 @@ def _extract_resource_metadata(data: dict[str, Any], fallback_path: Path) -> tup
     return kind, name, title
 
 
+def _collect_all_resources_from_disk(
+    repo_root: Path,
+    data_root: Path,
+    plan: ExecutionPlan,
+) -> None:
+    """
+    Skanuje bezpośrednio cały katalog `data_root` na dysku bez wywoływania `git`,
+    dodając wszystkie kanoniczne zasoby jako `CREATE` (działa też dla luźnych folderów poza Gitem).
+    """
+    if not data_root.exists():
+        return
+
+    for abs_path in sorted(data_root.rglob("*")):
+        if not abs_path.is_file():
+            continue
+        canonical_folder = get_canonical_folder_path(data_root, abs_path)
+        if canonical_folder is None:
+            continue
+        depth = get_folder_depth(canonical_folder)
+        if depth > MAX_GRAFANA_FOLDER_DEPTH:
+            continue
+
+        parsed = detect_and_parse(abs_path)
+        if (
+            parsed.kind
+            not in (
+                FileKind.CANONICAL_FOLDER,
+                FileKind.CANONICAL_DASHBOARD,
+                FileKind.CANONICAL_ALERTRULE,
+                FileKind.CANONICAL_RECORDINGRULE,
+            )
+            or not parsed.data
+        ):
+            continue
+
+        kind, name, title = _extract_resource_metadata(parsed.data, abs_path)
+        try:
+            rel_repo_path = abs_path.relative_to(repo_root)
+        except ValueError:
+            rel_repo_path = abs_path
+
+        plan.items.append(
+            PlanItem(
+                action=PlanActionType.CREATE,
+                kind=kind,
+                name=name,
+                title=title,
+                canonical_folder=canonical_folder,
+                repo_path=rel_repo_path,
+                depth=depth,
+            )
+        )
+
+
 def build_delta_plan(
     repo_root: Path,
     data_subdir: str = "data",
     base_ref: str = "HEAD",
     target_ref: str | None = None,
     issues: list[ValidationIssue] | None = None,
-    full_push: bool = False,
+    skip_diff: bool = False,
 ) -> ExecutionPlan:
     """
-    Buduje plan zmian (Create / Update / Destroy) na podstawie `git diff`:
-    - Gdy `full_push=True`: porównuje stan z pustym drzewem Git (`GIT_EMPTY_TREE_HASH`),
-      co powoduje wypchnięcie wszystkich zasobów z repozytorium (np. z workflow_dispatch).
+    Buduje plan zmian (Create / Update / Destroy) na podstawie `git diff` lub pełnego skanu dysku:
+    - Gdy `skip_diff=True`: skanuje bezpośrednio cały katalog `data_subdir` na dysku
+      bez uruchamiania `git` (działa również dla luźnych folderów poza repozytorium Git).
     - Gdy `target_ref` jest None: porównuje `base_ref` z plikami na dysku (working tree + untracked).
     - Gdy `target_ref` jest podany (np. po merge'u): porównuje dwa commity `base_ref..target_ref`.
     """
@@ -93,7 +147,25 @@ def build_delta_plan(
     data_root = (repo_root / data_subdir).resolve()
     plan = ExecutionPlan(issues=list(issues) if issues else [])
 
-    effective_base = GIT_EMPTY_TREE_HASH if full_push else _resolve_effective_base_ref(repo_root, base_ref, target_ref)
+    action_order = {
+        PlanActionType.CREATE: 1,
+        PlanActionType.UPDATE: 2,
+        PlanActionType.DESTROY: 3,
+    }
+
+    def _sort_key(item: PlanItem):
+        if item.action == PlanActionType.DESTROY:
+            kind_prio = 0 if item.kind != "Folder" else 1
+            return (action_order[item.action], -item.depth, kind_prio, str(item.repo_path))
+        kind_prio = 0 if item.kind == "Folder" else 1
+        return (action_order[item.action], item.depth, kind_prio, str(item.repo_path))
+
+    if skip_diff:
+        _collect_all_resources_from_disk(repo_root, data_root, plan)
+        plan.items.sort(key=_sort_key)
+        return plan
+
+    effective_base = _resolve_effective_base_ref(repo_root, base_ref, target_ref)
 
     # 1. Pobranie zmian śledzonych przez Git względem effective_base
     diff_args = ["diff", "--name-status", "--no-renames", effective_base]
@@ -239,19 +311,6 @@ def build_delta_plan(
                     item.action = PlanActionType.UPDATE
             deduped_items.append(item)
         plan.items = deduped_items
-
-    action_order = {
-        PlanActionType.CREATE: 1,
-        PlanActionType.UPDATE: 2,
-        PlanActionType.DESTROY: 3,
-    }
-
-    def _sort_key(item: PlanItem):
-        if item.action == PlanActionType.DESTROY:
-            kind_prio = 0 if item.kind != "Folder" else 1
-            return (action_order[item.action], -item.depth, kind_prio, str(item.repo_path))
-        kind_prio = 0 if item.kind == "Folder" else 1
-        return (action_order[item.action], item.depth, kind_prio, str(item.repo_path))
 
     plan.items.sort(key=_sort_key)
     return plan

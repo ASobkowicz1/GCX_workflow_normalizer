@@ -12,6 +12,8 @@ from grafana_normalizer.transformer import (
     normalize_recordingrule,
 )
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 
 def test_build_folder_manifest_root_and_nested() -> None:
     root_folder = build_folder_manifest("PRD - Infrastructure", "f-11111111111111111111")
@@ -32,7 +34,7 @@ def test_build_folder_manifest_root_and_nested() -> None:
 
 
 def test_normalize_dashboard_v2_from_example_repo() -> None:
-    path = Path("example_repo/grafana_dirty/PRD - Applications/Series active-1793109192093.json")
+    path = REPO_ROOT / "example_repo/grafana_dirty/PRD - Applications/Series active-1793109192093.json"
     parsed = detect_and_parse(path)
 
     result = normalize_dashboard(
@@ -104,8 +106,9 @@ def test_normalize_dashboard_v1beta1_migrates_to_v1(tmp_path: Path) -> None:
 
 
 def test_normalize_alertrule_from_example_repo() -> None:
-    path = Path(
-        "example_repo/grafana_dirty/PRD - Infrastructure/Usage/"
+    path = (
+        REPO_ROOT
+        / "example_repo/grafana_dirty/PRD - Infrastructure/Usage/"
         "modify-export-Usage alerts-cg2hxgz5619fkd-1793109505220.yaml"
     )
     parsed = detect_and_parse(path)
