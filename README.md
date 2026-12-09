@@ -48,7 +48,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 │   ├── models.py                       # Dataklasy i typy
 │   └── plugins/                        # Dynamiczny system wtyczek CI (ładowanych alfabetycznie)
 │       ├── loader.py                   # Loader i kontekst zasobu (PluginContext)
-│       ├── mutating/                   # Wtyczki wzbogacające manifest (np. 01_dashboard_folder_tags.py)
+│       ├── mutating/                   # Wtyczki wzbogacające manifest (01_dashboard_folder_tags.py, _02_strip_alert_panel_links.py)
 │       └── validating/                 # Wtyczki kontroli jakości zasobów z PR (np. szablon _example_alertrule_quality.py)
 ├── tests/                              # Zestaw testów jednostkowych (pytest)
 └── grafana-live-sync/                  # Osobne narzędzie audytu/synchronizacji ze stanem żywym (własne README.md)
@@ -113,6 +113,7 @@ uv run ruff check grafana_normalizer grafana-live-sync tests
 1. **`grafana_normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
    - `<env> Applications/<App>` (lub `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
    - `<env> Infrastructure/<Cloud>` (lub `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
+   - Dołączony nieaktywny szablon [`_02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/_02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania do paneli dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`) — wystarczy usunąć `_` z początku nazwy pliku, aby go włączyć.
 2. **`grafana_normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
 
 Przykład nowej wtyczki walidującej (np. `grafana_normalizer/plugins/validating/01_alertrule_quality.py`, wzorowanej na [`_example_alertrule_quality.py`](grafana_normalizer/plugins/validating/_example_alertrule_quality.py)):

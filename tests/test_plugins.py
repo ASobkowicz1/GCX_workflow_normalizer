@@ -1,6 +1,7 @@
 """Testy systemu dynamicznych wtyczek CI (`mutating/` -> `validating/`) oraz auto-tagowania dashboardów."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +10,7 @@ import yaml
 
 from grafana_normalizer.cli import main as cli_main
 from grafana_normalizer.models import IssueSeverity
+from grafana_normalizer.plugins.loader import DEFAULT_PLUGINS_DIR
 from grafana_normalizer.reconciler import reconcile_data_directory
 
 
@@ -480,3 +482,99 @@ def test_skip_diff_offline_on_plain_folder_outside_git(tmp_path: Path) -> None:
         )
 
     assert exit_ok == 0
+
+
+def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabled(
+    tmp_path: Path,
+) -> None:
+    """
+    Sprawdza dołączony szablon `_02_strip_alert_panel_links.py`:
+    - Domyślnie (z prefiksem `_`) nie jest uruchamiany i pozostawia `panelRef` / `__dashboardUid__`.
+    - Po aktywacji (`02_strip_alert_panel_links.py`) usuwa `spec.panelRef` oraz
+      `__dashboardUid__` / `__panelId__`, czyszcząc puste `annotations` i zachowując pozostałe.
+    """
+    data_dir = tmp_path / "grafana"
+    folder = data_dir / "PRD Applications" / "Frontend"
+    folder.mkdir(parents=True)
+
+    # Przypadek A: v1beta1 AlertRule z `panelRef` i wyłącznie adnotacjami linku do panelu
+    alert_only_link = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-alert-a", "uid": "raw-alert-a"},
+        "spec": {
+            "title": "Panel Linked Only",
+            "panelRef": {"dashboardUID": "old-dash-uid", "panelID": 7},
+            "annotations": {
+                "__dashboardUid__": "old-dash-uid",
+                "__panelId__": "7",
+            },
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
+    # Przypadek B: AlertRule z linkiem do panelu oraz własną adnotacją `summary`
+    alert_with_summary = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-alert-b", "uid": "raw-alert-b"},
+        "spec": {
+            "title": "Panel Linked With Summary",
+            "annotations": {
+                "__dashboardUid__": "old-dash-uid",
+                "__panelId__": "12",
+                "summary": "High CPU",
+            },
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
+    (folder / "raw-a.yaml").write_text(yaml.safe_dump(alert_only_link), encoding="utf-8")
+    (folder / "raw-b.yaml").write_text(yaml.safe_dump(alert_with_summary), encoding="utf-8")
+    (folder / "dash.json").write_text(
+        json.dumps({"title": "Sample Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    # 1. Domyślny katalog wtyczek: `_02_strip_alert_panel_links.py` musi zostać pominięty
+    res_default = reconcile_data_directory(data_dir)
+    assert not res_default.has_errors
+
+    doc_a_before = yaml.safe_load((folder / "a-panel-linked-only.yaml").read_text(encoding="utf-8"))
+    assert doc_a_before["spec"]["panelRef"] == {"dashboardUID": "old-dash-uid", "panelID": 7}
+    assert doc_a_before["spec"]["annotations"]["__dashboardUid__"] == "old-dash-uid"
+
+    doc_b_before = yaml.safe_load(
+        (folder / "a-panel-linked-with-summary.yaml").read_text(encoding="utf-8")
+    )
+    assert doc_b_before["spec"]["annotations"]["__panelId__"] == "12"
+
+    # 2. Aktywacja wtyczki (usunięcie `_` z początku nazwy) w tymczasowym katalogu wtyczek
+    plugins_dir = tmp_path / "plugins"
+    mutating_dir = plugins_dir / "mutating"
+    mutating_dir.mkdir(parents=True)
+    src_plugin = DEFAULT_PLUGINS_DIR / "mutating" / "_02_strip_alert_panel_links.py"
+    assert src_plugin.is_file()
+    shutil.copy2(src_plugin, mutating_dir / "02_strip_alert_panel_links.py")
+
+    res_enabled = reconcile_data_directory(data_dir, plugins_dir=plugins_dir)
+    assert not res_enabled.has_errors
+
+    doc_a_after = yaml.safe_load((folder / "a-panel-linked-only.yaml").read_text(encoding="utf-8"))
+    assert "panelRef" not in doc_a_after["spec"]
+    assert "annotations" not in doc_a_after["spec"]
+
+    doc_b_after = yaml.safe_load(
+        (folder / "a-panel-linked-with-summary.yaml").read_text(encoding="utf-8")
+    )
+    assert "panelRef" not in doc_b_after["spec"]
+    assert doc_b_after["spec"]["annotations"] == {"summary": "High CPU"}
+
+    # Dashboard nie został w żaden sposób naruszony
+    dash_after = yaml.safe_load((folder / "d-sample-dash.yaml").read_text(encoding="utf-8"))
+    assert dash_after["kind"] == "Dashboard"
+
+    # Idempotentność po aktywacji
+    res_repeat = reconcile_data_directory(data_dir, plugins_dir=plugins_dir)
+    assert not res_repeat.has_errors
+    assert res_repeat.written_files == []
