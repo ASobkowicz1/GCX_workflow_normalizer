@@ -12,11 +12,11 @@ ROOT_CATEGORY_TAGS: dict[str, str] = {
     "infrastructure": "infra",
 }
 
-# Dopasowuje nazwy folderów głównych, np.:
-# - "PRD Applications" / "PRD - Applications" / "DEV-Applications"
-# - "PRD Infrastructure" / "PRD - Infrastructure" / "TECH_Infrastructure"
+# Dopasowuje nazwy folderów głównych (bez przedrostka środowiska lub z opcjonalnym `<env>`), np.:
+# - "Applications", "PRD Applications", "PRD - Applications", "DEV-Applications"
+# - "Infrastructure", "PRD Infrastructure", "PRD - Infrastructure", "TECH_Infrastructure"
 ROOT_FOLDER_RE = re.compile(
-    r"^(?P<env>[a-zA-Z0-9]+)(?:\s*[-_]\s*|\s+)(?P<category>applications|infrastructure)$",
+    r"^(?:(?P<env>[a-zA-Z0-9]+)(?:\s*[-_]\s*|\s+))?(?P<category>applications|infrastructure)$",
     re.IGNORECASE,
 )
 
@@ -24,8 +24,8 @@ ROOT_FOLDER_RE = re.compile(
 def mutate(manifest: dict[str, Any], ctx: PluginContext) -> None:
     """
     Dopisuje do `spec.tags` dashboardu tagi wynikające z jego położenia w drzewie folderów:
-    - `<env> Applications/<App>` -> np. `app`, `frontend`
-    - `<env> Infrastructure/<Cloud>` -> np. `infra`, `azure` / `aws`
+    - `Applications/<App>` (oraz opcjonalnie `<env> Applications/<App>`) -> np. `app`, `frontend`
+    - `Infrastructure/<Cloud>` (oraz opcjonalnie `<env> Infrastructure/<Cloud>`) -> np. `infra`, `azure` / `aws`
     Zachowuje wszystkie istniejące tagi autora i pilnuje braku duplikatów (case-insensitive).
     """
     if ctx.kind != "Dashboard" or not ctx.folder_segments:

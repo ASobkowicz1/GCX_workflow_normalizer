@@ -29,13 +29,31 @@ def _init_git_repo(repo: Path) -> None:
 def test_builtin_dashboard_folder_tags_applications_and_infrastructure(tmp_path: Path) -> None:
     """
     Sprawdza wbudowaną wtyczkę `01_dashboard_folder_tags.py`:
-    - `<env> Applications/<App>` i `<env> - Applications/<App>` -> `app` + slug aplikacji.
-    - `<env> Infrastructure/<Cloud>` i `<env> - Infrastructure/<Cloud>` -> `infra` + slug podfolderu.
+    - `Applications/<App>` oraz opcjonalnie `<env> Applications/<App>` / `<env> - Applications/<App>` -> `app` + slug aplikacji.
+    - `Infrastructure/<Cloud>` oraz opcjonalnie `<env> Infrastructure/<Cloud>` / `<env> - Infrastructure/<Cloud>` -> `infra` + slug podfolderu.
     - Zachowanie własnych tagów autora, brak duplikatów (case-insensitive) oraz 100% idempotentność.
     """
     data_dir = tmp_path / "grafana"
 
     cases = [
+        (
+            data_dir / "Applications" / "Backend",
+            {"title": "Orders API", "schemaVersion": 39, "panels": [], "tags": ["slo"]},
+            "d-orders-api.yaml",
+            ["slo", "app", "backend"],
+        ),
+        (
+            data_dir / "Applications",
+            {"title": "Root Apps", "schemaVersion": 39, "panels": []},
+            "d-root-apps.yaml",
+            ["app"],
+        ),
+        (
+            data_dir / "Infrastructure" / "GCP",
+            {"title": "GKE Nodes", "schemaVersion": 39, "panels": [], "tags": ["GCP"]},
+            "d-gke-nodes.yaml",
+            ["GCP", "infra"],
+        ),
         (
             data_dir / "PRD Applications" / "Frontend",
             {"title": "Web Vitals", "schemaVersion": 39, "panels": [], "tags": ["custom-ux"]},

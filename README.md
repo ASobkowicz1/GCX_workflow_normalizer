@@ -111,8 +111,8 @@ uv run ruff check grafana_normalizer grafana-live-sync tests
 `grafana_normalizer` automatycznie wykrywa i uruchamia pliki `*.py` w kolejności **alfabetycznej** w dwóch fazach (pliki zaczynające się od `_` są pomijane — służą jako szablony lub nieaktywne wtyczki):
 
 1. **`grafana_normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
-   - `<env> Applications/<App>` (lub `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
-   - `<env> Infrastructure/<Cloud>` (lub `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
+   - `Applications/<App>` (oraz opcjonalnie `<env> Applications/<App>` / `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
+   - `Infrastructure/<Cloud>` (oraz opcjonalnie `<env> Infrastructure/<Cloud>` / `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
    - Dołączony nieaktywny szablon [`_02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/_02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania do paneli dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`) — wystarczy usunąć `_` z początku nazwy pliku, aby go włączyć.
 2. **`grafana_normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
 
