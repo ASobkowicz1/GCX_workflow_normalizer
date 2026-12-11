@@ -357,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
     gcx_bin = args.gcx_bin
 
     # 1. Walidacja i normalizacja lokalnego katalogu zasobów przed odpytaniem API Grafany
-    rec_result = reconcile_data_directory(data_root, dry_run=False)
+    rec_result = reconcile_data_directory(data_root, dry_run=False, gcx_bin=gcx_bin)
 
     print("## Fetching live resources state from Grafana...")
     try:

@@ -381,11 +381,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.mode == "plan":
-        # 1. Normalizacja plików w katalogu grafana/ (wraz z wtyczkami mutating/*.py)
+        # 1. Normalizacja plików w katalogu grafana/ (wraz z wtyczkami mutating/*.py i rozwiązywaniem folder_owner.yaml)
         rec_result = reconcile_data_directory(
             data_root,
             dry_run=False,
             plugins_dir=plugins_dir,
+            gcx_bin=None if args.skip_gcx else args.gcx_bin,
         )
         # 2. Wyliczenie planu zmian względem base_ref (lub pełny skan dysku przy --skip-diff)
         plan = build_delta_plan(

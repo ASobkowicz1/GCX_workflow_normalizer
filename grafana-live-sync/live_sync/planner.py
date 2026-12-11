@@ -3,7 +3,11 @@
 from pathlib import Path
 from typing import Any
 
-from live_sync.grafana_state import LiveGrafanaResource, canonicalize_spec
+from live_sync.grafana_state import (
+    LiveGrafanaResource,
+    canonicalize_spec,
+    extract_folder_owner_team_uid,
+)
 from live_sync.models import (
     ExecutionPlan,
     FileKind,
@@ -18,8 +22,8 @@ from live_sync.reconciler import MAX_GRAFANA_FOLDER_DEPTH
 
 def _extract_local_resource(
     data: dict[str, Any], fallback_path: Path
-) -> tuple[str, str, str, str | None, dict[str, Any]]:
-    """Wyciąga (kind, name, title, folder_uid, canonical_spec) z kanonicznego pliku YAML z `data/`."""
+) -> tuple[str, str, str, str | None, str | None, dict[str, Any]]:
+    """Wyciąga (kind, name, title, folder_uid, owner_team_uid, canonical_spec) z kanonicznego pliku YAML z `data/`."""
     kind = str(data.get("kind", "Unknown"))
     raw_meta = data.get("metadata")
     meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
@@ -27,10 +31,11 @@ def _extract_local_resource(
     raw_annotations = meta.get("annotations")
     annotations: dict[str, Any] = raw_annotations if isinstance(raw_annotations, dict) else {}
     folder_uid = annotations.get("grafana.app/folder")
+    owner_team_uid = extract_folder_owner_team_uid(meta) if kind == "Folder" else None
     raw_spec = data.get("spec")
     spec: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
     title = str(spec.get("title", fallback_path.stem))
-    return kind, name, title, folder_uid, canonicalize_spec(kind, spec)
+    return kind, name, title, folder_uid, owner_team_uid, canonicalize_spec(kind, spec)
 
 
 def _resolve_live_folder_path_and_depth(
@@ -115,7 +120,9 @@ def build_live_state_plan(
             ):
                 continue
 
-            kind, name, title, folder_uid, local_spec = _extract_local_resource(parsed.data, abs_path)
+            kind, name, title, folder_uid, owner_team_uid, local_spec = _extract_local_resource(
+                parsed.data, abs_path
+            )
             key = (kind, name)
             desired_keys.add(key)
             if kind == "Folder":
@@ -138,8 +145,12 @@ def build_live_state_plan(
                     )
                 )
             else:
-                # Zasób istnieje w obu miejscach -> sprawdzamy czy jego specyfikacja lub folder uległy zmianie
-                if live_res.folder_uid != folder_uid or live_res.spec != local_spec:
+                # Zasób istnieje w obu miejscach -> sprawdzamy czy jego specyfikacja, folder lub właściciel uległy zmianie
+                if (
+                    live_res.folder_uid != folder_uid
+                    or live_res.owner_team_uid != owner_team_uid
+                    or live_res.spec != local_spec
+                ):
                     plan.items.append(
                         PlanItem(
                             action=PlanActionType.UPDATE,

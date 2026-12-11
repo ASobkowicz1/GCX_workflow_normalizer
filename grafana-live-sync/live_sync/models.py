@@ -16,6 +16,7 @@ class FileKind(StrEnum):
     RAW_UI_DASHBOARD = "raw_ui_dashboard"
     RAW_UI_ALERTRULE = "raw_ui_alertrule"
     RAW_UI_RECORDINGRULE = "raw_ui_recordingrule"
+    FOLDER_OWNER = "folder_owner"
     IGNORED = "ignored"
     INVALID = "invalid"
 

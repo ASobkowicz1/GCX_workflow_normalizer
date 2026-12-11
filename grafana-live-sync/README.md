@@ -14,7 +14,7 @@ Służy jako **Audytor Driftu (Scheduled Cron / Audyt na żądanie)** do weryfik
 
 2. **Porównanie 1:1 (Repozytorium kontra żywa Grafana):**
    - **Jest w repo, brak w Grafanie $\rightarrow$ `+ CREATE`:** Wykrywa brakujące zasoby i planuje ich odtworzenie.
-   - **Jest w repo i w Grafanie, ale różni się `spec` lub folder nadrzędny $\rightarrow$ `~ UPDATE`:** Wykrywa ręczne modyfikacje (*configuration drift*) i planuje przywrócenie stanu z Gita.
+   - **Jest w repo i w Grafanie, ale różni się `spec`, folder nadrzędny lub właściciel folderu (`folder_owner.yaml` $\rightarrow$ `metadata.ownerReferences`) $\rightarrow$ `~ UPDATE`:** Wykrywa ręczne modyfikacje (*configuration drift*) i planuje przywrócenie stanu z Gita.
    - **Jest identyczny $\rightarrow$ Pomijane:** Zero zbędnych zapytań do API.
    - **Brak w repo, istnieje w Grafanie (z UID `f-/d-/a-/r-`) $\rightarrow$ `- DESTROY`:** Planuje bezpieczne usunięcie (od najgłębszych podfolderów w górę do folderu głównego).
 

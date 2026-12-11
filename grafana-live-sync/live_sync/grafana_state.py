@@ -23,6 +23,20 @@ class LiveGrafanaResource:
     title: str
     folder_uid: str | None
     spec: dict[str, Any]
+    owner_team_uid: str | None = None
+
+
+def extract_folder_owner_team_uid(metadata: dict[str, Any]) -> str | None:
+    """Wyciąga UID zespołu-właściciela folderu z `metadata.ownerReferences` (jeśli ustawiono)."""
+    raw_refs = metadata.get("ownerReferences")
+    if not isinstance(raw_refs, list):
+        return None
+    for ref in raw_refs:
+        if isinstance(ref, dict) and ref.get("kind") == "Team":
+            uid = ref.get("uid") or ref.get("name")
+            if isinstance(uid, str) and uid.strip():
+                return uid.strip()
+    return None
 
 
 def _normalize_duration(val: Any) -> str:
@@ -296,6 +310,7 @@ def fetch_live_managed_resources(
                 title=title,
                 folder_uid=folder_uid,
                 spec=canonicalize_spec(kind, spec),
+                owner_team_uid=extract_folder_owner_team_uid(meta) if kind == "Folder" else None,
             )
 
     return resources
@@ -306,6 +321,7 @@ __all__ = [
     "MANAGED_UID_PATTERN",
     "LiveGrafanaResource",
     "canonicalize_spec",
+    "extract_folder_owner_team_uid",
     "fetch_live_managed_resources",
     "is_managed_uid",
 ]

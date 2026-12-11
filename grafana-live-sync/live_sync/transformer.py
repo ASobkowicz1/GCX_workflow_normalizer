@@ -6,30 +6,44 @@ from typing import Any
 from live_sync.models import ParsedFile
 
 CANONICAL_ALERT_API_VERSION = "rules.alerting.grafana.app/v1beta1"
+CANONICAL_IAM_API_VERSION = "iam.grafana.app/v0alpha1"
 
 
 def build_folder_manifest(
-    title: str, folder_uid: str, parent_uid: str | None = None
+    title: str,
+    folder_uid: str,
+    parent_uid: str | None = None,
+    owner_team_uid: str | None = None,
 ) -> dict[str, Any]:
     """
     Buduje kanoniczny manifest Folderu (folder.grafana.app/v1).
     Dla folderów nadrzędnych (poziom 1) pomija adnotację `grafana.app/folder`, dzięki czemu trafiają do Root/General.
     Dla podfolderów (poziomy 2..4) wskazuje UID rodzica w `metadata.annotations['grafana.app/folder']`.
+    Jeśli podano `owner_team_uid`, dopisuje blok `metadata.ownerReferences` dla zespołu w Grafanie.
     """
-    body: dict[str, Any] = {
+    metadata: dict[str, Any] = {
+        "name": folder_uid,
+    }
+    if parent_uid is not None:
+        metadata["annotations"] = {"grafana.app/folder": parent_uid}
+    if owner_team_uid is not None:
+        metadata["ownerReferences"] = [
+            {
+                "apiVersion": CANONICAL_IAM_API_VERSION,
+                "kind": "Team",
+                "name": owner_team_uid,
+                "uid": owner_team_uid,
+            }
+        ]
+    return {
         "apiVersion": "folder.grafana.app/v1",
         "kind": "Folder",
-        "metadata": {
-            "name": folder_uid,
-        },
+        "metadata": metadata,
         "spec": {
             "title": title,
             "description": "",
         },
     }
-    if parent_uid is not None:
-        body["metadata"]["annotations"] = {"grafana.app/folder": parent_uid}
-    return body
 
 
 def normalize_dashboard(parsed: ParsedFile, folder_uid: str, dashboard_uid: str) -> dict[str, Any]:

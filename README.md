@@ -30,6 +30,7 @@ W środowisku produkcyjnym, w którym foldery zarządzane z repozytorium są chr
 ├── grafana/                            # Katalog z zasobami Grafany (L1 Foldery -> Podfoldery -> Zasoby)
 │   ├── PRD - Applications/
 │   │   ├── folder.yaml
+│   │   ├── folder_owner.yaml           # Opcjonalny właściciel folderu (`owner: L5A2`, maks. 6 znaków)
 │   │   ├── d-series-active.yaml
 │   │   ├── a-error-rate.yaml
 │   │   └── r-request-rate.yaml
@@ -110,11 +111,26 @@ uv run ruff check grafana_normalizer grafana-live-sync tests
 
 `grafana_normalizer` automatycznie wykrywa i uruchamia pliki `*.py` w kolejności **alfabetycznej** w dwóch fazach (pliki zaczynające się od `_` są pomijane — służą jako szablony lub nieaktywne wtyczki):
 
-1. **`grafana_normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
+1. **`grafana_normalizer/plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji dla zasobów `Dashboard`, `AlertRule`, `RecordingRule` oraz `Folder` (przed zapisem na dysk i bot-commitem w PR). Domyślna wtyczka [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu:
    - `Applications/<App>` (oraz opcjonalnie `<env> Applications/<App>` / `<env> - Applications/<App>`) $\rightarrow$ `app`, `<slug aplikacji>` (np. `frontend`),
    - `Infrastructure/<Cloud>` (oraz opcjonalnie `<env> Infrastructure/<Cloud>` / `<env> - Infrastructure/<Cloud>`) $\rightarrow$ `infra`, `<slug podfolderu>` (np. `azure`, `aws`).
    - Dołączony nieaktywny szablon [`_02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/_02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania do paneli dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`) — wystarczy usunąć `_` z początku nazwy pliku, aby go włączyć.
-2. **`grafana_normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
+2. **`grafana_normalizer/plugins/validating/*.py`** — uruchamiane w trybie `plan` **wyłącznie dla zasobów dodanych lub zmodyfikowanych w PR (`CREATE`/`UPDATE`)**, również dla `Folder`, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu starych, nietkniętych plików. Zgłoszone `ctx.warning(...)` pojawiają się w komentarzu PR, a `ctx.error(...)` blokują merge kodem wyjścia `1`.
+
+---
+
+## 👥 Właściciel folderu (`folder_owner.yaml`)
+
+Aby przypisać zespół z Grafany jako właściciela folderu (**Team Folder**), wystarczy dodać w wybranym katalogu prosty plik `folder_owner.yaml` (normalizer nie modyfikuje go w aktywnych folderach, a użytkownik nadal nie edytuje `folder.yaml`):
+
+```yaml
+owner: L5A2
+```
+
+- Pole `owner` jest walidowane — musi być niepustym tekstem o **maksymalnej długości 6 znaków** (np. kod organizacyjny `L5A2` lub krótka nazwa zespołu `DevOps`).
+- W trybie `plan` (gdy nie podano `--skip-gcx`) normalizer odpytuje API docelowego stacka przez `gcx api /api/teams/search` (z cache'em w pamięci), dopasowuje zespół po kodzie organizacyjnym po znaku `|` (np. `Cloud Operations Team | L5A2`) lub po pełnej nazwie zespołu i wpisuje właściwy dla danego stacka blok `metadata.ownerReferences` do `folder.yaml` (wersją API IAM zarządza pojedyncza stała `CANONICAL_IAM_API_VERSION` w `transformer.py`).
+- Jeśli zespół nie istnieje, wartość przekracza 6 znaków lub pasuje więcej niż jeden zespół, PR zostanie zablokowany czytelnym błędem walidacji.
+- W trybie offline (`--skip-gcx`) walidowana jest składnia `folder_owner.yaml`, a dotychczasowe `ownerReferences` w `folder.yaml` jest zachowywane. Usunięcie `folder_owner.yaml` z katalogu usuwa `ownerReferences` z `folder.yaml` i odpina właściciela przy kolejnym wdrożeniu, a usunięcie wszystkich zasobów z katalogu sprząta również pusty folder wraz z `folder.yaml` i `folder_owner.yaml`.
 
 Przykład nowej wtyczki walidującej (np. `grafana_normalizer/plugins/validating/01_alertrule_quality.py`, wzorowanej na [`_example_alertrule_quality.py`](grafana_normalizer/plugins/validating/_example_alertrule_quality.py)):
 

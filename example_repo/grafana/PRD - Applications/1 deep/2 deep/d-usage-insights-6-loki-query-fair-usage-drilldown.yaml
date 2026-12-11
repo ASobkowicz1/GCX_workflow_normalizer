@@ -1714,6 +1714,8 @@ spec:
   preload: false
   tags:
   - grafanacloud
+  - app
+  - 1-deep
   timeSettings:
     timezone: browser
     from: now-30d

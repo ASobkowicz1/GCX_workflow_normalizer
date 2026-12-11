@@ -918,6 +918,8 @@ spec:
   preload: false
   tags:
   - grafanacloud
+  - app
+  - 1-deep
   timeSettings:
     from: now-24h
     to: now

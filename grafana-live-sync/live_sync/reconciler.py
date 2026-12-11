@@ -1,10 +1,15 @@
 """Moduł uzgadniający stan katalogu `data/`: normalizacja plików do `d-*.yaml` / `a-*.yaml` / `r-*.yaml` oraz budowa `folder.yaml`."""
 
 import contextlib
+import json
+import subprocess
 import sys
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,7 +21,7 @@ from live_sync.models import (
     ReconcileResult,
     ValidationIssue,
 )
-from live_sync.parser import detect_and_parse, dump_yaml
+from live_sync.parser import OWNER_FILE_NAME, detect_and_parse, dump_yaml, load_yaml
 from live_sync.paths import (
     generate_uid,
     get_canonical_folder_path,
@@ -194,10 +199,113 @@ def _write_yaml_if_changed(target_path: Path, manifest: dict[str, Any], dry_run:
     return True
 
 
+def extract_folder_owner_team_uid(metadata: dict[str, Any]) -> str | None:
+    """Wyciąga UID zespołu-właściciela folderu z `metadata.ownerReferences` (jeśli ustawiono)."""
+    raw_refs = metadata.get("ownerReferences")
+    if not isinstance(raw_refs, list):
+        return None
+    for ref in raw_refs:
+        if isinstance(ref, dict) and ref.get("kind") == "Team":
+            uid = ref.get("uid") or ref.get("name")
+            if isinstance(uid, str) and uid.strip():
+                return uid.strip()
+    return None
+
+
+def _read_existing_folder_owner_uid(folder_manifest_path: Path) -> str | None:
+    """Odczytuje dotychczasowy UID zespołu z istniejącego pliku `folder.yaml` na dysku."""
+    if not folder_manifest_path.is_file():
+        return None
+    try:
+        doc = load_yaml(folder_manifest_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    raw_meta = doc.get("metadata")
+    if not isinstance(raw_meta, dict):
+        return None
+    return extract_folder_owner_team_uid(raw_meta)
+
+
+def resolve_team_uid_via_gcx(
+    owner_ref: str,
+    gcx_bin: str,
+    cache: dict[str, tuple[str | None, str | None]],
+) -> tuple[str | None, str | None]:
+    """
+    Rozwiązuje kod zespołu (np. 'L5A2' z 'Cloud Operations Team | L5A2') lub krótką nazwę
+    zespołu (np. 'DevOps') do UID zespołu na docelowym stacku Grafany poprzez `gcx api`.
+    """
+    query_str = owner_ref.strip()
+    needle = query_str.lower()
+    if needle in cache:
+        return cache[needle]
+
+    qs = urllib.parse.urlencode({"query": query_str, "perpage": "1000"})
+    cmd = [gcx_bin, "api", f"/api/teams/search?{qs}", "-o", "json"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        res: tuple[str | None, str | None] = (None, f"gcx binary not found: '{gcx_bin}'")
+        cache[needle] = res
+        return res
+
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
+        res = (
+            None,
+            f"Failed to query Grafana teams via gcx api for owner '{query_str}': {detail}",
+        )
+        cache[needle] = res
+        return res
+
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        res = (None, f"Unexpected non-JSON response from Grafana teams API for owner '{query_str}'")
+        cache[needle] = res
+        return res
+
+    raw_teams = payload.get("teams") if isinstance(payload, dict) else None
+    if not isinstance(raw_teams, list):
+        res = (None, f"Unexpected response structure from Grafana teams API for owner '{query_str}'")
+        cache[needle] = res
+        return res
+
+    matched_by_uid: dict[str, str] = {}
+    for team in raw_teams:
+        if not isinstance(team, dict):
+            continue
+        team_uid = str(team.get("uid", "")).strip()
+        team_name = str(team.get("name", "")).strip()
+        if not team_uid or not team_name:
+            continue
+        is_exact_name = team_name.lower() == needle
+        is_code_suffix = "|" in team_name and team_name.rsplit("|", 1)[1].strip().lower() == needle
+        if is_exact_name or is_code_suffix:
+            matched_by_uid[team_uid] = team_name
+
+    if not matched_by_uid:
+        res = (None, f"Team matching owner '{query_str}' was not found in Grafana")
+    elif len(matched_by_uid) > 1:
+        names_str = ", ".join(sorted(repr(name) for name in matched_by_uid.values()))
+        res = (
+            None,
+            f"Ambiguous owner '{query_str}' matched multiple Grafana teams: {names_str}",
+        )
+    else:
+        res = (next(iter(matched_by_uid.keys())), None)
+
+    cache[needle] = res
+    return res
+
+
 def reconcile_data_directory(
     data_root: Path,
     max_depth: int = MAX_GRAFANA_FOLDER_DEPTH,
     dry_run: bool = False,
+    gcx_bin: str | None = None,
 ) -> ReconcileResult:
     """
     Przeprowadza pełną normalizację i walidację katalogu `data/`:
@@ -237,6 +345,9 @@ def reconcile_data_directory(
 
     valid_dirs: list[tuple[Path, str, int]] = []
     dirs_with_resources: set[Path] = set()
+    folder_owners: dict[Path, tuple[Path, str]] = {}
+    invalid_owner_dirs: set[Path] = set()
+    team_cache: dict[str, tuple[str | None, str | None]] = {}
 
     # KROK 1: Przetwarzanie zasobów (Dashboard / AlertRule / RecordingRule) w katalogach o głębokości 1..max_depth
     for folder_dir, canonical_path, depth in dir_entries:
@@ -273,6 +384,8 @@ def reconcile_data_directory(
             if parsed.kind == FileKind.IGNORED:
                 continue
             if parsed.kind == FileKind.INVALID:
+                if f.name == OWNER_FILE_NAME:
+                    invalid_owner_dirs.add(folder_dir)
                 result.issues.append(
                     ValidationIssue(
                         path=f,
@@ -280,6 +393,10 @@ def reconcile_data_directory(
                         message=parsed.error or "Invalid resource file",
                     )
                 )
+                continue
+            if parsed.kind == FileKind.FOLDER_OWNER:
+                # Plik deklaratywny `folder_owner.yaml` pozostaje nietknięty w aktywnych folderach.
+                folder_owners[folder_dir] = (f, parsed.title or "")
                 continue
             if parsed.kind == FileKind.CANONICAL_FOLDER:
                 # W folderze może istnieć wyłącznie jeden plik folderu: `folder.yaml`.
@@ -386,19 +503,49 @@ def reconcile_data_directory(
                 parent_canonical = canonical_path.rsplit("/", 1)[0]
                 parent_uid = generate_uid("f", parent_canonical)
 
+            owner_team_uid: str | None = None
+            if folder_dir in folder_owners:
+                owner_file, owner_ref = folder_owners[folder_dir]
+                if gcx_bin:
+                    resolved_uid, owner_err = resolve_team_uid_via_gcx(
+                        owner_ref, gcx_bin, team_cache
+                    )
+                    if owner_err:
+                        result.issues.append(
+                            ValidationIssue(
+                                path=owner_file,
+                                severity=IssueSeverity.ERROR,
+                                message=owner_err,
+                            )
+                        )
+                        owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
+                    else:
+                        owner_team_uid = resolved_uid
+                else:
+                    # Tryb offline: zachowujemy dotychczasowego ownera z folder.yaml
+                    owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
+            elif folder_dir in invalid_owner_dirs:
+                owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
+
             folder_manifest = build_folder_manifest(
                 title=folder_dir.name,
                 folder_uid=folder_uid,
                 parent_uid=parent_uid,
+                owner_team_uid=owner_team_uid,
             )
             if _write_yaml_if_changed(folder_manifest_path, folder_manifest, dry_run=dry_run):
                 result.written_files.append(folder_manifest_path)
         else:
-            # Jeśli folder (ani żaden jego podfolder) nie ma już zasobów -> usuwamy sierocy folder.yaml
+            # Jeśli folder (ani żaden jego podfolder) nie ma już zasobów -> usuwamy sierocy folder.yaml, folder_owner.yaml i pusty katalog
             if folder_manifest_path.exists():
                 if not dry_run:
                     folder_manifest_path.unlink()
                 result.deleted_empty_folders.append(folder_manifest_path)
+            owner_manifest_path = folder_dir / OWNER_FILE_NAME
+            if owner_manifest_path.exists() and not result.has_errors:
+                if not dry_run:
+                    owner_manifest_path.unlink()
+                result.deleted_empty_folders.append(owner_manifest_path)
             if not dry_run and folder_dir.exists():
                 with contextlib.suppress(OSError):
                     folder_dir.rmdir()

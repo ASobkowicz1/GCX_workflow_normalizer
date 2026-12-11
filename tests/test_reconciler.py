@@ -1,6 +1,7 @@
 import json
 import shutil
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import yaml
 
@@ -339,8 +340,6 @@ def test_mixed_alert_and_recording_rules_group_export_split_into_individual_file
 
 def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_path: Path) -> None:
     """Sprawdza, czy po zmianie CANONICAL_ALERT_API_VERSION istniejące kanoniczne pliki v0alpha1 są aktualizowane do v1beta1."""
-    from unittest.mock import patch
-
     from grafana_normalizer.paths import generate_uid
 
     folder = tmp_path / "PRD - Applications"
@@ -399,3 +398,235 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
     updated_rec = yaml.safe_load(rec_path.read_text(encoding="utf-8"))
     assert updated_rec["apiVersion"] == "rules.alerting.grafana.app/v1beta1"
     assert updated_rec["metadata"]["name"] == expected_rec_uid
+
+
+def test_folder_owner_yaml_resolves_code_and_exact_name_via_gcx_api_with_cache(
+    tmp_path: Path,
+) -> None:
+    """
+    Sprawdza pełny cykl obsługi pliku `folder_owner.yaml`:
+    - Rozwiązywanie kodu organizacyjnego po `|` (`L5A2` -> `Cloud Operations Team | L5A2`) bez kolizji z `L5A20`.
+    - Rozwiązywanie krótkiej pełnej nazwy zespołu na granicy 6 znaków (`DevOps`).
+    - Cache'owanie wywołań `gcx api` w obrębie jednego przebiegu.
+    - Zachowanie `folder_owner.yaml` bez zmian oraz zachowanie `ownerReferences` w trybie offline (`gcx_bin=None`).
+    - Automatyczną migrację `ownerReferences[].apiVersion` po zmianie `CANONICAL_IAM_API_VERSION`.
+    - Usunięcie `ownerReferences` z `folder.yaml` po usunięciu `folder_owner.yaml`.
+    """
+    checkout_dir = tmp_path / "Applications" / "Checkout"
+    billing_dir = tmp_path / "Applications" / "Billing"
+    cloud_dir = tmp_path / "Infrastructure" / "Cloud"
+    for folder, title in (
+        (checkout_dir, "Checkout Overview"),
+        (billing_dir, "Billing Overview"),
+        (cloud_dir, "Cloud Overview"),
+    ):
+        folder.mkdir(parents=True)
+        (folder / "dash.json").write_text(
+            json.dumps({"title": title, "schemaVersion": 39, "panels": []}),
+            encoding="utf-8",
+        )
+
+    (checkout_dir / "folder_owner.yaml").write_text("owner: L5A2\n", encoding="utf-8")
+    (billing_dir / "folder_owner.yaml").write_text("owner: l5a2\n", encoding="utf-8")
+    (cloud_dir / "folder_owner.yaml").write_text("owner: DevOps\n", encoding="utf-8")
+
+    called_paths: list[str] = []
+
+    def fake_gcx_api(cmd: list[str], *args, **kwargs):
+        called_paths.append(cmd[2])
+        res = MagicMock()
+        res.returncode = 0
+        res.stderr = ""
+        if "query=L5A2" in cmd[2] or "query=l5a2" in cmd[2]:
+            res.stdout = json.dumps(
+                {
+                    "totalCount": 2,
+                    "teams": [
+                        {"uid": "uid-l5a20-other", "name": "Other Team | L5A20"},
+                        {"uid": "dfmgiscb45csgf", "name": "Cloud Operations Team | L5A2"},
+                    ],
+                }
+            )
+        elif "query=DevOps" in cmd[2]:
+            res.stdout = json.dumps(
+                {
+                    "totalCount": 1,
+                    "teams": [{"uid": "uid-devops-1", "name": "DevOps"}],
+                }
+            )
+        else:
+            res.stdout = json.dumps({"totalCount": 0, "teams": []})
+        return res
+
+    with patch("subprocess.run", side_effect=fake_gcx_api):
+        res1 = reconcile_data_directory(tmp_path, gcx_bin="gcx")
+
+    assert not res1.has_errors
+    # 2 katalogi z L5A2 / l5a2 + 1 katalog z DevOps -> dokładnie 2 zapytania dzięki cache'owi!
+    assert len(called_paths) == 2
+
+    # Pliki `folder_owner.yaml` pozostają w 100% nietknięte
+    assert (checkout_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: L5A2\n"
+    assert (cloud_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: DevOps\n"
+
+    checkout_folder = yaml.safe_load((checkout_dir / "folder.yaml").read_text(encoding="utf-8"))
+    billing_folder = yaml.safe_load((billing_dir / "folder.yaml").read_text(encoding="utf-8"))
+    cloud_folder = yaml.safe_load((cloud_dir / "folder.yaml").read_text(encoding="utf-8"))
+    root_apps_folder = yaml.safe_load(
+        (tmp_path / "Applications" / "folder.yaml").read_text(encoding="utf-8")
+    )
+
+    expected_l5a2_ref = [
+        {
+            "apiVersion": "iam.grafana.app/v0alpha1",
+            "kind": "Team",
+            "name": "dfmgiscb45csgf",
+            "uid": "dfmgiscb45csgf",
+        }
+    ]
+    assert checkout_folder["metadata"]["ownerReferences"] == expected_l5a2_ref
+    assert billing_folder["metadata"]["ownerReferences"] == expected_l5a2_ref
+    assert cloud_folder["metadata"]["ownerReferences"] == [
+        {
+            "apiVersion": "iam.grafana.app/v0alpha1",
+            "kind": "Team",
+            "name": "uid-devops-1",
+            "uid": "uid-devops-1",
+        }
+    ]
+    assert "ownerReferences" not in root_apps_folder["metadata"]
+
+    # Idempotentność w kolejnym przebiegu online
+    with patch("subprocess.run", side_effect=fake_gcx_api):
+        res2 = reconcile_data_directory(tmp_path, gcx_bin="gcx")
+    assert not res2.has_errors
+    assert res2.written_files == []
+
+    # Tryb offline (gcx_bin=None) zachowuje dotychczasowe ownerReferences i nie wywołuje subprocess.run
+    with patch("subprocess.run", side_effect=AssertionError("gcx must not be called offline")):
+        res_offline = reconcile_data_directory(tmp_path, gcx_bin=None)
+    assert not res_offline.has_errors
+    assert res_offline.written_files == []
+    checkout_after_offline = yaml.safe_load(
+        (checkout_dir / "folder.yaml").read_text(encoding="utf-8")
+    )
+    assert checkout_after_offline["metadata"]["ownerReferences"] == expected_l5a2_ref
+
+    # Podbicie CANONICAL_IAM_API_VERSION automatycznie migruje ownerReferences w folder.yaml
+    with (
+        patch("grafana_normalizer.transformer.CANONICAL_IAM_API_VERSION", "iam.grafana.app/v1"),
+        patch("subprocess.run", side_effect=fake_gcx_api),
+    ):
+        res_migrated = reconcile_data_directory(tmp_path, gcx_bin="gcx")
+    assert not res_migrated.has_errors
+    assert (checkout_dir / "folder.yaml") in res_migrated.written_files
+    checkout_migrated = yaml.safe_load((checkout_dir / "folder.yaml").read_text(encoding="utf-8"))
+    assert checkout_migrated["metadata"]["ownerReferences"][0]["apiVersion"] == "iam.grafana.app/v1"
+
+    # Usunięcie `folder_owner.yaml` czyści `ownerReferences` z `folder.yaml` (nawet w trybie offline)
+    (checkout_dir / "folder_owner.yaml").unlink()
+    with patch("subprocess.run", side_effect=AssertionError("gcx must not be called offline")):
+        res_removed = reconcile_data_directory(tmp_path, gcx_bin=None)
+    assert not res_removed.has_errors
+    assert (checkout_dir / "folder.yaml") in res_removed.written_files
+    checkout_without_owner = yaml.safe_load(
+        (checkout_dir / "folder.yaml").read_text(encoding="utf-8")
+    )
+    assert "ownerReferences" not in checkout_without_owner["metadata"]
+
+
+def test_folder_owner_yaml_validation_errors_and_empty_folder_cleanup(tmp_path: Path) -> None:
+    """Sprawdza błędy walidacji `folder_owner.yaml` (zła składnia, >6 znaków, brak zespołu, niejednoznaczność) oraz sprzątanie pustych folderów."""
+    errors_data = tmp_path / "errors_data"
+    bad_syntax_dir = errors_data / "Applications" / "BadSyntax"
+    too_long_dir = errors_data / "Applications" / "TooLongOwner"
+    missing_team_dir = errors_data / "Applications" / "MissingTeam"
+    ambiguous_dir = errors_data / "Applications" / "Ambiguous"
+    for d in (bad_syntax_dir, too_long_dir, missing_team_dir, ambiguous_dir):
+        d.mkdir(parents=True)
+        (d / "dash.json").write_text(
+            json.dumps({"title": f"Dash {d.name}", "schemaVersion": 39, "panels": []}),
+            encoding="utf-8",
+        )
+
+    (bad_syntax_dir / "folder_owner.yaml").write_text("team: L5A2\n", encoding="utf-8")
+    (too_long_dir / "folder_owner.yaml").write_text("owner: CloudOps\n", encoding="utf-8")
+    (missing_team_dir / "folder_owner.yaml").write_text("owner: L9Z9\n", encoding="utf-8")
+    (ambiguous_dir / "folder_owner.yaml").write_text("owner: DUP1\n", encoding="utf-8")
+
+    def fake_gcx_api(cmd: list[str], *args, **kwargs):
+        res = MagicMock()
+        res.returncode = 0
+        res.stderr = ""
+        if "query=DUP1" in cmd[2]:
+            res.stdout = json.dumps(
+                {
+                    "totalCount": 2,
+                    "teams": [
+                        {"uid": "u1", "name": "Alpha | DUP1"},
+                        {"uid": "u2", "name": "Beta | DUP1"},
+                    ],
+                }
+            )
+        else:
+            res.stdout = json.dumps({"totalCount": 0, "teams": []})
+        return res
+
+    with patch("subprocess.run", side_effect=fake_gcx_api):
+        res = reconcile_data_directory(errors_data, gcx_bin="gcx")
+
+    assert res.has_errors
+    messages = [(i.severity, i.path.parent.name, i.message) for i in res.issues]
+    assert any(
+        sev == IssueSeverity.ERROR
+        and folder == "BadSyntax"
+        and "Must define a non-empty string field 'owner'" in msg
+        for sev, folder, msg in messages
+    )
+    assert any(
+        sev == IssueSeverity.ERROR
+        and folder == "TooLongOwner"
+        and "exceeds maximum length of 6 characters" in msg
+        for sev, folder, msg in messages
+    )
+    assert any(
+        sev == IssueSeverity.ERROR
+        and folder == "MissingTeam"
+        and "was not found in Grafana" in msg
+        for sev, folder, msg in messages
+    )
+    assert any(
+        sev == IssueSeverity.ERROR and folder == "Ambiguous" and "Ambiguous owner" in msg
+        for sev, folder, msg in messages
+    )
+
+    # Sprzątanie pustych katalogów, w których został wyłącznie `folder_owner.yaml` (bez ostrzeżeń)
+    clean_data = tmp_path / "clean_data"
+    only_owner_dir = clean_data / "Applications" / "OnlyOwner"
+    only_owner_dir.mkdir(parents=True)
+    (only_owner_dir / "folder_owner.yaml").write_text("owner: L5A2\n", encoding="utf-8")
+
+    active_dir = clean_data / "Applications" / "OldApp"
+    active_dir.mkdir(parents=True)
+    (active_dir / "folder_owner.yaml").write_text("owner: L5A2\n", encoding="utf-8")
+    (active_dir / "dash.json").write_text(
+        json.dumps({"title": "Old App Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    res_step1 = reconcile_data_directory(clean_data)
+    assert not res_step1.has_errors
+    assert res_step1.issues == []
+    # Katalog z samym folder_owner.yaml został całkowicie usunięty
+    assert not only_owner_dir.exists()
+    # Katalog z dashboardem pozostał aktywny
+    assert (active_dir / "folder.yaml").exists()
+    assert (active_dir / "folder_owner.yaml").exists()
+
+    # Usunięcie ostatniego dashboardu z OldApp sprząta folder.yaml, folder_owner.yaml i cały pusty katalog
+    (active_dir / "d-old-app-dash.yaml").unlink()
+    res_step2 = reconcile_data_directory(clean_data)
+    assert not res_step2.has_errors
+    assert res_step2.issues == []
+    assert not active_dir.exists()
+    assert not (clean_data / "Applications").exists()

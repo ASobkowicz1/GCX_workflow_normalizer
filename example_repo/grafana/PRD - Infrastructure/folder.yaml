@@ -2,6 +2,11 @@ apiVersion: folder.grafana.app/v1
 kind: Folder
 metadata:
   name: f-e4cf85104e1623a54f63
+  ownerReferences:
+  - apiVersion: iam.grafana.app/v0alpha1
+    kind: Team
+    name: ffeq6y5bw8z5te
+    uid: ffeq6y5bw8z5te
 spec:
   title: PRD - Infrastructure
   description: ''

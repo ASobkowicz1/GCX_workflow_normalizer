@@ -369,3 +369,94 @@ def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
     content = summary_file.read_text(encoding="utf-8")
     assert "## Deploy grafana-observability (terraform-style)" in content
     assert "Plan: 2 to add" in content
+
+
+def test_live_sync_folder_owner_yaml_and_drift_detection(tmp_path: Path) -> None:
+    """
+    Sprawdza obsługę `folder_owner.yaml` oraz wykrywanie driftu `metadata.ownerReferences` w `grafana-live-sync`:
+    - `reconcile_data_directory` rozwiązuje `owner: L5A2` przez `gcx api` do `folder.yaml`.
+    - `fetch_live_managed_resources` odczytuje `owner_team_uid` z żywego folderu.
+    - Różnica właściciela między repozytorium a Grafaną planuje `~ UPDATE Folder`, a zgodność daje 0 zmian.
+    """
+    repo = tmp_path / "repo"
+    app_dir = repo / "grafana" / "Applications"
+    app_dir.mkdir(parents=True)
+    (app_dir / "folder_owner.yaml").write_text("owner: L5A2\n", encoding="utf-8")
+    (app_dir / "dash.json").write_text(
+        json.dumps({"title": "App Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    def fake_gcx_api(cmd: list[str], *args, **kwargs):
+        res = MagicMock()
+        res.returncode = 0
+        res.stderr = ""
+        res.stdout = json.dumps(
+            {
+                "totalCount": 1,
+                "teams": [{"uid": "dfmgiscb45csgf", "name": "Cloud Operations Team | L5A2"}],
+            }
+        )
+        return res
+
+    with patch("subprocess.run", side_effect=fake_gcx_api):
+        rec = reconcile_data_directory(repo / "grafana", gcx_bin="gcx")
+
+    assert not rec.has_errors
+    folder_doc = yaml.safe_load((app_dir / "folder.yaml").read_text(encoding="utf-8"))
+    dash_doc = yaml.safe_load((app_dir / "d-app-dash.yaml").read_text(encoding="utf-8"))
+    folder_uid = folder_doc["metadata"]["name"]
+    dash_uid = dash_doc["metadata"]["name"]
+    assert folder_doc["metadata"]["ownerReferences"] == [
+        {
+            "apiVersion": "iam.grafana.app/v0alpha1",
+            "kind": "Team",
+            "name": "dfmgiscb45csgf",
+            "uid": "dfmgiscb45csgf",
+        }
+    ]
+
+    # 1. W Grafanie ktoś w UI usunął właściciela folderu -> wykryty drift (~ UPDATE Folder)
+    live_missing_owner = {
+        ("Folder", folder_uid): LiveGrafanaResource(
+            kind="Folder",
+            name=folder_uid,
+            title="Applications",
+            folder_uid=None,
+            spec=canonicalize_spec("Folder", folder_doc["spec"]),
+            owner_team_uid=None,
+        ),
+        ("Dashboard", dash_uid): LiveGrafanaResource(
+            kind="Dashboard",
+            name=dash_uid,
+            title="App Dash",
+            folder_uid=folder_uid,
+            spec=canonicalize_spec("Dashboard", dash_doc["spec"]),
+        ),
+    }
+    plan_drift = build_live_state_plan(
+        repo_root=repo, live_resources=live_missing_owner, data_subdir="grafana"
+    )
+    assert len(plan_drift.to_change) == 1
+    assert plan_drift.to_change[0].kind == "Folder"
+    assert plan_drift.to_change[0].name == folder_uid
+
+    # 2. Stan pobrany przez `gcx resources pull` z pasującym `ownerReferences` -> 0 zmian
+    def fake_pull(cmd: list[str], *args, **kwargs):
+        tmp_dir = Path(cmd[cmd.index("-p") + 1])
+        (tmp_dir / "folder.json").write_text(json.dumps(folder_doc), encoding="utf-8")
+        (tmp_dir / "dash.json").write_text(json.dumps(dash_doc), encoding="utf-8")
+        res = MagicMock()
+        res.returncode = 0
+        res.stdout = "pulled"
+        res.stderr = ""
+        return res
+
+    with patch("subprocess.run", side_effect=fake_pull):
+        fetched_live = fetch_live_managed_resources(gcx_bin="gcx")
+
+    assert fetched_live[("Folder", folder_uid)].owner_team_uid == "dfmgiscb45csgf"
+    plan_synced = build_live_state_plan(
+        repo_root=repo, live_resources=fetched_live, data_subdir="grafana"
+    )
+    assert plan_synced.items == []

@@ -1231,6 +1231,8 @@ spec:
   - cost
   - kubernetes
   - sustainability
+  - infra
+  - usage
   templating:
     list:
     - current:

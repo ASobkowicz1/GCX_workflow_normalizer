@@ -596,3 +596,53 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     res_repeat = reconcile_data_directory(data_dir, plugins_dir=plugins_dir)
     assert not res_repeat.has_errors
     assert res_repeat.written_files == []
+
+
+def test_folder_supported_in_mutating_and_validating_plugins(tmp_path: Path) -> None:
+    """Sprawdza, że manifesty `Folder` (`folder.yaml`) przechodzą zarówno przez `mutating/`, jak i `validating/`."""
+    data_dir = tmp_path / "grafana"
+    app_dir = data_dir / "Applications" / "Checkout"
+    app_dir.mkdir(parents=True)
+    (app_dir / "dash.json").write_text(
+        json.dumps({"title": "Checkout Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / "mutating").mkdir(parents=True)
+    (plugins_dir / "validating").mkdir(parents=True)
+
+    (plugins_dir / "mutating" / "01_folder_desc.py").write_text(
+        "def mutate(manifest, ctx):\n"
+        "    if ctx.kind == 'Folder':\n"
+        "        manifest['spec']['description'] = f'Managed: {ctx.canonical_folder}'\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "validating" / "01_require_app_folder_owner.py").write_text(
+        "def validate(manifest, ctx):\n"
+        "    if ctx.kind == 'Folder' and len(ctx.folder_segments) == 2:\n"
+        "        if not manifest.get('metadata', {}).get('ownerReferences'):\n"
+        "            return [ctx.warning('Subfolder has no folder_owner.yaml defined')]\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    summary_file = tmp_path / "plan.md"
+    exit_code = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(data_dir),
+            "--plugins-dir",
+            str(plugins_dir),
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(summary_file),
+        ]
+    )
+
+    assert exit_code == 0
+    folder_doc = yaml.safe_load((app_dir / "folder.yaml").read_text(encoding="utf-8"))
+    assert folder_doc["spec"]["description"] == "Managed: Applications/Checkout"
+    assert "Subfolder has no folder_owner.yaml defined" in summary_file.read_text(encoding="utf-8")

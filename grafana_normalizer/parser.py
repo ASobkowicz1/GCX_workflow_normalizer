@@ -10,6 +10,8 @@ from grafana_normalizer.models import FileKind, ParsedFile
 from grafana_normalizer.paths import is_managed_uid
 
 SUPPORTED_EXTENSIONS = (".json", ".yaml", ".yml")
+OWNER_FILE_NAME = "folder_owner.yaml"
+MAX_FOLDER_OWNER_LENGTH = 6
 _YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _YAML_DUMPER: Any = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
@@ -46,6 +48,43 @@ def detect_and_parse(file_path: Path) -> ParsedFile:
             path=file_path,
             kind=FileKind.INVALID,
             error="file content must be a JSON/YAML object (dictionary)",
+        )
+
+    # 0. Rozpoznanie deklaratywnego pliku właściciela folderu (`folder_owner.yaml` z polem `owner`)
+    if file_path.name == OWNER_FILE_NAME:
+        raw_owner = data.get("owner")
+        if not isinstance(raw_owner, str) or not raw_owner.strip():
+            return ParsedFile(
+                path=file_path,
+                kind=FileKind.INVALID,
+                data=data,
+                error="Must define a non-empty string field 'owner'",
+            )
+        owner_val = raw_owner.strip()
+        if len(owner_val) > MAX_FOLDER_OWNER_LENGTH:
+            return ParsedFile(
+                path=file_path,
+                kind=FileKind.INVALID,
+                data=data,
+                error=(
+                    f"Field 'owner' value '{owner_val}' exceeds maximum length "
+                    f"of {MAX_FOLDER_OWNER_LENGTH} characters (got {len(owner_val)})"
+                ),
+            )
+        extra_keys = set(data.keys()) - {"owner"}
+        if extra_keys:
+            unknown_str = ", ".join(sorted(str(k) for k in extra_keys))
+            return ParsedFile(
+                path=file_path,
+                kind=FileKind.INVALID,
+                data=data,
+                error=f"Unsupported field(s): {unknown_str} (only 'owner' is allowed)",
+            )
+        return ParsedFile(
+            path=file_path,
+            kind=FileKind.FOLDER_OWNER,
+            data=data,
+            title=owner_val,
         )
 
     api_version = str(data.get("apiVersion", ""))

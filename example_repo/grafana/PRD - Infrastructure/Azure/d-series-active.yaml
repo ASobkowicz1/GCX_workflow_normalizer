@@ -124,7 +124,9 @@ spec:
   links: []
   liveNow: false
   preload: false
-  tags: []
+  tags:
+  - infra
+  - azure
   timeSettings:
     timezone: browser
     from: now-6h

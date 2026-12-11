@@ -123,7 +123,9 @@ spec:
   links: []
   liveNow: false
   preload: false
-  tags: []
+  tags:
+  - app
+  - 1-deep
   timeSettings:
     timezone: browser
     from: now-6h
