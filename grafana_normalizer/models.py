@@ -95,7 +95,7 @@ class ExecutionPlan:
 
 @dataclass
 class ReconcileResult:
-    """Podsumowanie pracy modułu reconciler na katalogu data/."""
+    """Podsumowanie pracy modułu reconciler na katalogu grafana/."""
 
     written_files: list[Path] = field(default_factory=list)
     deleted_raw_files: list[Path] = field(default_factory=list)
