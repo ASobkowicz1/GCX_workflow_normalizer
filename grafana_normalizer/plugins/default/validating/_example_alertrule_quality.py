@@ -1,10 +1,11 @@
 """
-Szablon wtyczki walidującej jakość AlertRule.
+Szablon wtyczki walidującej jakość AlertRule (wspierający warstwy `default/` + `<env>/` oraz `ctx.env`).
 
 Pliki zaczynające się od znaku `_` są automatycznie pomijane przez loader wtyczek.
-Aby aktywować tę wtyczkę w pipeline CI (uruchamianą w kolejności alfabetycznej dla zasobów
-dodanych lub zmodyfikowanych w PR), zmień nazwę pliku np. na `01_alertrule_quality.py`
-i dostosuj wybrane reguły poniżej.
+- Aby włączyć wtyczkę globalnie: zmień nazwę np. na `plugins/default/validating/10_alertrule_quality.py`.
+- Aby nadpisać ją na konkretnym stacku: utwórz plik o tej samej nazwie w `plugins/prd/validating/10_alertrule_quality.py`.
+- Aby wyłączyć wtyczkę z `default/` na wybranym stacku (np. `tech`): utwórz plik
+  `plugins/tech/validating/10_alertrule_quality.py` zawierający pojedynczą linię `DISABLED = True`.
 """
 
 from typing import Any
@@ -14,7 +15,7 @@ from grafana_normalizer.plugins import PluginContext
 
 
 def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIssue]:
-    """Przykładowa walidacja jakości reguły AlertRule (szablon do rozbudowy)."""
+    """Przykładowa walidacja jakości reguły AlertRule z rozróżnieniem ostrości przez `ctx.env`."""
     if ctx.kind != "AlertRule":
         return []
 
@@ -33,9 +34,12 @@ def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIss
     if not str(annotations.get("summary", "")).strip():
         issues.append(ctx.warning("AlertRule should define a non-empty spec.annotations.summary"))
 
-    # Przykład 2: Błąd blokujący PR, gdy alert nie ma etykiety severity
+    # Przykład 2: Brak etykiety severity -> twardy ERROR na PRD, ostrzeżenie na DEV/TECH
     if not str(labels.get("severity", "")).strip():
-        issues.append(ctx.error("AlertRule must define spec.labels.severity"))
+        if ctx.env == "prd":
+            issues.append(ctx.error("AlertRule must define spec.labels.severity on PRD"))
+        else:
+            issues.append(ctx.warning("AlertRule should define spec.labels.severity"))
 
     # Przykład 3: Ostrzeżenie przed flappingiem, gdy `for` wynosi 0s
     if str(spec.get("for", "0s")).strip() in ("", "0", "0s"):

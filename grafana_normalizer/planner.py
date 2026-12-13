@@ -1,19 +1,24 @@
-"""Analiza różnic Git (git diff), budowanie planu w stylu Terraform oraz generowanie komend GCX dla delty."""
+"""Budowanie planu w stylu Terraform (Git diff, pełny skan dysku `--skip-diff`, stan żywy `--live`) oraz komend GCX."""
 
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from grafana_normalizer.live_state import (
+    LiveGrafanaResource,
+    canonicalize_spec,
+    extract_folder_owner_team_uid,
+)
 from grafana_normalizer.models import (
     ExecutionPlan,
-    FileKind,
     PlanActionType,
     PlanItem,
     ValidationIssue,
 )
 from grafana_normalizer.parser import detect_and_parse, load_yaml
 from grafana_normalizer.paths import get_canonical_folder_path, get_folder_depth, is_managed_uid
-from grafana_normalizer.reconciler import MAX_GRAFANA_FOLDER_DEPTH
+from grafana_normalizer.reconciler import DEFAULT_OPERATIONS_DIR, MAX_GRAFANA_FOLDER_DEPTH
+from grafana_normalizer.resources import REGISTRY, ResourceScope, has_server_metadata
 
 # Stały identyfikator pustego drzewa w Git (używany gdy github.event.before to 40 zer lub brak rodzica)
 GIT_EMPTY_TREE_HASH = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -74,39 +79,84 @@ def _extract_resource_metadata(data: dict[str, Any], fallback_path: Path) -> tup
     return kind, name, title
 
 
-def _collect_all_resources_from_disk(
-    repo_root: Path,
+def _extract_local_resource(
+    data: dict[str, Any], fallback_path: Path
+) -> tuple[str, str, str, str | None, str | None, dict[str, Any]]:
+    """Wyciąga (kind, name, title, folder_uid, owner_team_uid, canonical_spec) z kanonicznego pliku YAML."""
+    kind = str(data.get("kind", "Unknown"))
+    raw_meta = data.get("metadata")
+    meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+    name = str(meta.get("name", fallback_path.stem))
+    raw_annotations = meta.get("annotations")
+    annotations: dict[str, Any] = raw_annotations if isinstance(raw_annotations, dict) else {}
+    folder_uid = annotations.get("grafana.app/folder")
+    owner_team_uid = extract_folder_owner_team_uid(meta) if kind == "Folder" else None
+    raw_spec = data.get("spec")
+    spec: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
+    title = str(spec.get("title", fallback_path.stem))
+    return kind, name, title, folder_uid, owner_team_uid, canonicalize_spec(kind, spec)
+
+
+def _classify_resource_location(
+    abs_path: Path,
     data_root: Path,
+    operations_root: Path | None,
+) -> tuple[str, int, ResourceScope] | None:
+    """
+    Określa logiczną lokalizację, głębokość i zakres zasobu (`FOLDER` w `grafana/` lub `GLOBAL` w `operations/`).
+    """
+    if operations_root is not None and abs_path.is_relative_to(operations_root):
+        rel_ops = abs_path.relative_to(operations_root)
+        if len(rel_ops.parts) == 2 and not any(part.startswith(".") for part in rel_ops.parts):
+            return f"{DEFAULT_OPERATIONS_DIR}/{rel_ops.parts[0]}", 1, ResourceScope.GLOBAL
+        return None
+
+    canonical_folder = get_canonical_folder_path(data_root, abs_path)
+    if canonical_folder is None:
+        return None
+    depth = get_folder_depth(canonical_folder)
+    if depth > MAX_GRAFANA_FOLDER_DEPTH:
+        return None
+    return canonical_folder, depth, ResourceScope.FOLDER
+
+
+def _plan_sort_key(item: PlanItem) -> tuple[int, int, int, str]:
+    """Klucz sortowania planu uwzględniający akcję, priorytet topologiczny zasobu i głębokość drzewa."""
+    action_order = {
+        PlanActionType.CREATE: 1,
+        PlanActionType.UPDATE: 2,
+        PlanActionType.DESTROY: 3,
+    }
+    priority = REGISTRY.get_apply_priority(item.kind)
+    if item.action == PlanActionType.DESTROY:
+        return (action_order[item.action], -priority, -item.depth, str(item.repo_path))
+    return (action_order[item.action], priority, item.depth, str(item.repo_path))
+
+
+def _collect_resources_from_root(
+    repo_root: Path,
+    scan_root: Path,
+    data_root: Path,
+    operations_root: Path | None,
     plan: ExecutionPlan,
 ) -> None:
-    """
-    Skanuje bezpośrednio cały katalog `data_root` na dysku bez wywoływania `git`,
-    dodając wszystkie kanoniczne zasoby jako `CREATE` (działa też dla luźnych folderów poza Gitem).
-    """
-    if not data_root.exists():
+    """Skanuje wskazany katalog na dysku bez wywoływania `git` i dopisuje kanoniczne zasoby jako `CREATE`."""
+    if not scan_root.exists():
         return
 
-    for abs_path in sorted(data_root.rglob("*")):
+    for abs_path in sorted(scan_root.rglob("*")):
         if not abs_path.is_file():
             continue
-        canonical_folder = get_canonical_folder_path(data_root, abs_path)
-        if canonical_folder is None:
+        loc = _classify_resource_location(abs_path, data_root, operations_root)
+        if loc is None:
             continue
-        depth = get_folder_depth(canonical_folder)
-        if depth > MAX_GRAFANA_FOLDER_DEPTH:
-            continue
+        canonical_folder, depth, expected_scope = loc
 
         parsed = detect_and_parse(abs_path)
-        if (
-            parsed.kind
-            not in (
-                FileKind.CANONICAL_FOLDER,
-                FileKind.CANONICAL_DASHBOARD,
-                FileKind.CANONICAL_ALERTRULE,
-                FileKind.CANONICAL_RECORDINGRULE,
-            )
-            or not parsed.data
-        ):
+        if not parsed.is_canonical_resource or not parsed.data:
+            continue
+        handler = REGISTRY.get_by_kind(parsed.resource_kind or "")
+        if handler is None or handler.scope != expected_scope:
             continue
 
         kind, name, title = _extract_resource_metadata(parsed.data, abs_path)
@@ -135,43 +185,36 @@ def build_delta_plan(
     target_ref: str | None = None,
     issues: list[ValidationIssue] | None = None,
     skip_diff: bool = False,
+    operations_subdir: str | None = None,
 ) -> ExecutionPlan:
     """
-    Buduje plan zmian (Create / Update / Destroy) na podstawie `git diff` lub pełnego skanu dysku:
-    - Gdy `skip_diff=True`: skanuje bezpośrednio cały katalog `data_subdir` na dysku
-      bez uruchamiania `git` (działa również dla luźnych folderów poza repozytorium Git).
-    - Gdy `target_ref` jest None: porównuje `base_ref` z plikami na dysku (working tree + untracked).
-    - Gdy `target_ref` jest podany (np. po merge'u): porównuje dwa commity `base_ref..target_ref`.
+    Buduje plan zmian (Create / Update / Destroy) na podstawie `git diff` lub pełnego skanu dysku
+    dla katalogu zasobów folderowych (`data_subdir`) oraz opcjonalnego katalogu globalnego (`operations_subdir`).
     """
     repo_root = repo_root.resolve()
     data_root = (repo_root / data_subdir).resolve()
+    operations_root = (repo_root / operations_subdir).resolve() if operations_subdir else None
     plan = ExecutionPlan(issues=list(issues) if issues else [])
 
-    action_order = {
-        PlanActionType.CREATE: 1,
-        PlanActionType.UPDATE: 2,
-        PlanActionType.DESTROY: 3,
-    }
-
-    def _sort_key(item: PlanItem):
-        if item.action == PlanActionType.DESTROY:
-            kind_prio = 0 if item.kind != "Folder" else 1
-            return (action_order[item.action], -item.depth, kind_prio, str(item.repo_path))
-        kind_prio = 0 if item.kind == "Folder" else 1
-        return (action_order[item.action], item.depth, kind_prio, str(item.repo_path))
-
     if skip_diff:
-        _collect_all_resources_from_disk(repo_root, data_root, plan)
-        plan.items.sort(key=_sort_key)
+        _collect_resources_from_root(repo_root, data_root, data_root, operations_root, plan)
+        if operations_root is not None and operations_root.exists():
+            _collect_resources_from_root(
+                repo_root, operations_root, data_root, operations_root, plan
+            )
+        plan.items.sort(key=_plan_sort_key)
         return plan
 
     effective_base = _resolve_effective_base_ref(repo_root, base_ref, target_ref)
+    pathspecs = [data_subdir]
+    if operations_subdir:
+        pathspecs.append(operations_subdir)
 
     # 1. Pobranie zmian śledzonych przez Git względem effective_base
     diff_args = ["diff", "--name-status", "--no-renames", effective_base]
     if target_ref:
         diff_args.append(target_ref)
-    diff_args.extend(["--", data_subdir])
+    diff_args.extend(["--", *pathspecs])
 
     raw_diff = _run_git(repo_root, diff_args)
     file_statuses: dict[str, str] = {}
@@ -191,7 +234,7 @@ def build_delta_plan(
     if target_ref is None:
         untracked_out = _run_git(
             repo_root,
-            ["ls-files", "--others", "--exclude-standard", "--", data_subdir],
+            ["ls-files", "--others", "--exclude-standard", "--", *pathspecs],
         )
         for line in untracked_out.splitlines():
             rel_repo_path = line.strip()
@@ -200,30 +243,22 @@ def build_delta_plan(
             if rel_repo_path:
                 file_statuses[rel_repo_path] = "A"
 
-    # 3. Klasyfikacja każdego zmienionego pliku w data/
+    # 3. Klasyfikacja każdego zmienionego pliku w `data_subdir` oraz `operations_subdir`
     for rel_repo_path, status in sorted(file_statuses.items()):
         abs_path = (repo_root / rel_repo_path).resolve()
-        canonical_folder = get_canonical_folder_path(data_root, abs_path)
-        if canonical_folder is None:
+        loc = _classify_resource_location(abs_path, data_root, operations_root)
+        if loc is None:
             continue
-        depth = get_folder_depth(canonical_folder)
-        if depth > MAX_GRAFANA_FOLDER_DEPTH:
-            continue
+        canonical_folder, depth, expected_scope = loc
 
         if status in ("A", "M"):
             if not abs_path.exists():
                 continue
             parsed = detect_and_parse(abs_path)
-            if (
-                parsed.kind
-                not in (
-                    FileKind.CANONICAL_FOLDER,
-                    FileKind.CANONICAL_DASHBOARD,
-                    FileKind.CANONICAL_ALERTRULE,
-                    FileKind.CANONICAL_RECORDINGRULE,
-                )
-                or not parsed.data
-            ):
+            if not parsed.is_canonical_resource or not parsed.data:
+                continue
+            handler = REGISTRY.get_by_kind(parsed.resource_kind or "")
+            if handler is None or handler.scope != expected_scope:
                 continue
 
             kind, name, title = _extract_resource_metadata(parsed.data, abs_path)
@@ -241,12 +276,8 @@ def build_delta_plan(
             )
 
         elif status == "D":
-            # Jeśli plik nadal istnieje na dysku (np. został odtworzony przez reconciler, bo folder nadal zawiera zasoby),
-            # nie planujemy jego usunięcia w Grafanie.
             if abs_path.exists():
                 continue
-
-            # Dla usuniętego pliku odczytujemy jego ostatnią zawartość z Gita za pomocą `git show`
             if abs_path.suffix.lower() not in (".yaml", ".yml"):
                 continue
             try:
@@ -258,24 +289,14 @@ def build_delta_plan(
             if not isinstance(old_data, dict):
                 continue
             api_version = str(old_data.get("apiVersion", ""))
-            if not any(
-                api_version.startswith(prefix)
-                for prefix in (
-                    "folder.grafana.app/",
-                    "dashboard.grafana.app/",
-                    "rules.alerting.grafana.app/",
-                )
-            ):
+            if not REGISTRY.is_known_api_version(api_version):
                 continue
 
             kind, name, title = _extract_resource_metadata(old_data, abs_path)
-            raw_old_meta = old_data.get("metadata")
-            old_meta: dict[str, Any] = raw_old_meta if isinstance(raw_old_meta, dict) else {}
-            has_server_fields = (
-                any(k in old_meta for k in ("uid", "resourceVersion", "generation", "managedFields"))
-                or "status" in old_data
-            )
-            if not is_managed_uid(name) or has_server_fields:
+            handler = REGISTRY.get_by_kind(kind)
+            if handler is None or handler.scope != expected_scope:
+                continue
+            if not is_managed_uid(name) or has_server_metadata(old_data):
                 continue
 
             plan.items.append(
@@ -290,12 +311,15 @@ def build_delta_plan(
                 )
             )
 
-    # 4. Ochrona przed jednoczesnym CREATE + DESTROY tego samego UID (np. gdy zmieniła się tylko nazwa pliku na dysku):
-    # Jeśli dany (kind, name) jest obecny w CREATE lub UPDATE, nie możemy go skasować w DESTROY!
+    # 4. Ochrona przed jednoczesnym CREATE + DESTROY tego samego UID
     active_keys = {
-        (item.kind, item.name) for item in plan.items if item.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
+        (item.kind, item.name)
+        for item in plan.items
+        if item.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
     }
-    destroyed_keys = {(item.kind, item.name) for item in plan.items if item.action == PlanActionType.DESTROY}
+    destroyed_keys = {
+        (item.kind, item.name) for item in plan.items if item.action == PlanActionType.DESTROY
+    }
     overlapping_keys = active_keys & destroyed_keys
 
     if overlapping_keys:
@@ -304,19 +328,186 @@ def build_delta_plan(
             key = (item.kind, item.name)
             if key in overlapping_keys:
                 if item.action == PlanActionType.DESTROY:
-                    # Pomijamy DESTROY starego pliku, bo zasób o tym samym UID nadal istnieje w nowym pliku
                     continue
                 if item.action == PlanActionType.CREATE:
-                    # Skoro ten UID istniał już wcześniej, traktujemy to jako UPDATE istniejącego zasobu
                     item.action = PlanActionType.UPDATE
             deduped_items.append(item)
         plan.items = deduped_items
 
-    plan.items.sort(key=_sort_key)
+    plan.items.sort(key=_plan_sort_key)
     return plan
 
 
-def format_terraform_summary(plan: ExecutionPlan, is_apply: bool = False) -> str:
+def _resolve_live_folder_path_and_depth(
+    folder_uid: str | None,
+    live_resources: dict[tuple[str, str], LiveGrafanaResource],
+    local_folder_by_uid: dict[str, str],
+) -> tuple[str, int]:
+    """Odtwarza ścieżkę kanoniczną i głębokość dla zasobu znajdującego się w Grafanie."""
+    if not folder_uid:
+        return "General", 1
+
+    if folder_uid in local_folder_by_uid:
+        c_path = local_folder_by_uid[folder_uid]
+        return c_path, get_folder_depth(c_path)
+
+    titles: list[str] = []
+    curr_uid: str | None = folder_uid
+    visited: set[str] = set()
+    while curr_uid and curr_uid not in visited:
+        visited.add(curr_uid)
+        if curr_uid in local_folder_by_uid:
+            prefix_path = local_folder_by_uid[curr_uid]
+            full_path = "/".join([prefix_path, *reversed(titles)]) if titles else prefix_path
+            return full_path, get_folder_depth(full_path)
+        folder_res = live_resources.get(("Folder", curr_uid))
+        if folder_res is None:
+            break
+        titles.append(folder_res.title)
+        curr_uid = folder_res.folder_uid
+
+    if titles:
+        reconstructed = "/".join(reversed(titles))
+        return reconstructed, get_folder_depth(reconstructed)
+    return folder_uid, 1
+
+
+def build_live_state_plan(
+    repo_root: Path,
+    live_resources: dict[tuple[str, str], LiveGrafanaResource],
+    data_subdir: str = "grafana",
+    issues: list[ValidationIssue] | None = None,
+    operations_subdir: str | None = DEFAULT_OPERATIONS_DIR,
+) -> ExecutionPlan:
+    """
+    Buduje plan zmian (Create / Update / Destroy) poprzez bezpośrednie porównanie plików
+    w `data_subdir` (`grafana/`) oraz `operations_subdir` (`operations/`) ze stanem pobranym z API Grafany:
+    1. Jest w repo, brak w Grafanie -> `+ CREATE`.
+    2. Jest w obu miejscach, ale różni się `spec`, folder nadrzędny lub właściciel -> `~ UPDATE`.
+    3. Jest identyczny -> pomijamy.
+    4. Brak w repo, jest w Grafanie (z deterministycznym UID) -> `- DESTROY`.
+    """
+    repo_root = repo_root.resolve()
+    data_root = (repo_root / data_subdir).resolve()
+    operations_root = (repo_root / operations_subdir).resolve() if operations_subdir else None
+    plan = ExecutionPlan(issues=list(issues) if issues else [])
+
+    desired_keys: set[tuple[str, str]] = set()
+    local_folder_by_uid: dict[str, str] = {}
+
+    scan_roots: list[Path] = []
+    if data_root.exists():
+        scan_roots.append(data_root)
+    if operations_root is not None and operations_root.exists():
+        scan_roots.append(operations_root)
+
+    for scan_root in scan_roots:
+        for abs_path in sorted(scan_root.rglob("*")):
+            if not abs_path.is_file():
+                continue
+            loc = _classify_resource_location(abs_path, data_root, operations_root)
+            if loc is None:
+                continue
+            canonical_folder, depth, expected_scope = loc
+
+            parsed = detect_and_parse(abs_path)
+            if not parsed.is_canonical_resource or not parsed.data:
+                continue
+            handler = REGISTRY.get_by_kind(parsed.resource_kind or "")
+            if handler is None or handler.scope != expected_scope:
+                continue
+
+            kind, name, title, folder_uid, owner_team_uid, local_spec = _extract_local_resource(
+                parsed.data, abs_path
+            )
+            key = (kind, name)
+            desired_keys.add(key)
+            if kind == "Folder":
+                local_folder_by_uid[name] = canonical_folder
+
+            try:
+                rel_repo_path = abs_path.relative_to(repo_root)
+            except ValueError:
+                rel_repo_path = abs_path
+            live_res = live_resources.get(key)
+
+            if live_res is None:
+                plan.items.append(
+                    PlanItem(
+                        action=PlanActionType.CREATE,
+                        kind=kind,
+                        name=name,
+                        title=title,
+                        canonical_folder=canonical_folder,
+                        repo_path=rel_repo_path,
+                        depth=depth,
+                    )
+                )
+            elif (
+                live_res.folder_uid != folder_uid
+                or live_res.owner_team_uid != owner_team_uid
+                or live_res.spec != local_spec
+            ):
+                plan.items.append(
+                    PlanItem(
+                        action=PlanActionType.UPDATE,
+                        kind=kind,
+                        name=name,
+                        title=title,
+                        canonical_folder=canonical_folder,
+                        repo_path=rel_repo_path,
+                        depth=depth,
+                    )
+                )
+
+    for key, live_res in sorted(live_resources.items()):
+        if key in desired_keys:
+            continue
+
+        handler = REGISTRY.get_by_kind(live_res.kind)
+        if handler is not None and handler.scope == ResourceScope.GLOBAL:
+            ops_prefix = operations_subdir or DEFAULT_OPERATIONS_DIR
+            canonical_folder = f"{DEFAULT_OPERATIONS_DIR}/{handler.effective_operations_subdir}"
+            depth = 1
+            repo_path = Path(ops_prefix) / handler.effective_operations_subdir / f"{live_res.name}.yaml"
+        elif live_res.kind == "Folder":
+            parent_path, parent_depth = _resolve_live_folder_path_and_depth(
+                live_res.folder_uid, live_resources, local_folder_by_uid
+            )
+            if live_res.folder_uid is None:
+                canonical_folder = live_res.title
+                depth = 1
+            else:
+                canonical_folder = f"{parent_path}/{live_res.title}"
+                depth = parent_depth + 1
+            repo_path = Path(data_subdir) / canonical_folder / "folder.yaml"
+        else:
+            canonical_folder, depth = _resolve_live_folder_path_and_depth(
+                live_res.folder_uid, live_resources, local_folder_by_uid
+            )
+            repo_path = Path(data_subdir) / canonical_folder / f"{live_res.name}.yaml"
+
+        plan.items.append(
+            PlanItem(
+                action=PlanActionType.DESTROY,
+                kind=live_res.kind,
+                name=live_res.name,
+                title=live_res.title,
+                canonical_folder=canonical_folder,
+                repo_path=repo_path,
+                depth=depth,
+            )
+        )
+
+    plan.items.sort(key=_plan_sort_key)
+    return plan
+
+
+def format_terraform_summary(
+    plan: ExecutionPlan,
+    is_apply: bool = False,
+    is_live: bool = False,
+) -> str:
     """
     Generuje zwięzłe i czytelne podsumowanie w stylu Terraform Plan (blok diff)
     zatytułowane `Deploy grafana-observability (terraform-style)`.
@@ -331,8 +522,14 @@ def format_terraform_summary(plan: ExecutionPlan, is_apply: bool = False) -> str
         lines.append("")
 
     if not plan.items:
-        prefix = "No changes applied" if is_apply else "No changes"
-        lines.append(f"{prefix}. Resources are up-to-date (0 to add, 0 to change, 0 to destroy).")
+        if is_live:
+            prefix = "## No changes applied" if is_apply else "## No changes"
+            lines.append(
+                f"{prefix}. Grafana state matches repository (0 to add, 0 to change, 0 to destroy)."
+            )
+        else:
+            prefix = "No changes applied" if is_apply else "No changes"
+            lines.append(f"{prefix}. Resources are up-to-date (0 to add, 0 to change, 0 to destroy).")
         return "\n".join(lines)
 
     symbols = {
@@ -344,7 +541,11 @@ def format_terraform_summary(plan: ExecutionPlan, is_apply: bool = False) -> str
     lines.append("```diff")
     for item in plan.items:
         sym = symbols[item.action]
-        location = item.canonical_folder if item.kind == "Folder" else f"{item.canonical_folder}/{item.title}"
+        location = (
+            item.canonical_folder
+            if item.kind == "Folder"
+            else f"{item.canonical_folder}/{item.title}"
+        )
         lines.append(f'{sym} {item.kind:<10} "{location}" ({item.name})')
     lines.append("```")
     lines.append("")
@@ -361,27 +562,22 @@ def build_gcx_delta_commands(
     dry_run: bool = False,
 ) -> list[list[str]]:
     """
-    Generuje bezpieczną listę komend dla GCX obejmującą wyłącznie zmienione zasoby (Delta):
-    - W trybie `dry_run=True` (plan): używa `gcx resources validate` (zamiast mylącego "resources pushed").
+    Generuje bezpieczną listę komend dla GCX w porządku topologicznym wg priorytetów z `REGISTRY`:
+    - W trybie `dry_run=True` (plan): `gcx resources validate`.
     - W trybie `dry_run=False` (deploy):
-      1. Push folderów poziomami od L1 do L4 (rodzic przed dzieckiem).
-      2. Push zmienionych/dodanych Dashboardów i AlertRules.
-      3. Delete usuniętych Dashboardów i AlertRules.
-      4. Delete usuniętych Folderów od L4 w górę do L1 (dziecko przed rodzicem).
+      1. Pre-flight `validate` wszystkich wypychanych plików.
+      2. Skonsolidowany `push` (Folder L1..L4 -> zasoby o niższym priorytecie -> Dashboard/AlertRule/RecordingRule).
+      3. `delete` zasobów nie-folderowych w odwrotnej kolejności priorytetów.
+      4. `delete` usuniętych Folderów od najgłębszego do najpłytszego (L4 -> L1).
     """
     commands: list[list[str]] = []
 
-    push_items = [i for i in plan.items if i.action in (PlanActionType.CREATE, PlanActionType.UPDATE)]
+    push_items = [
+        i for i in plan.items if i.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
+    ]
     destroy_items = [i for i in plan.items if i.action == PlanActionType.DESTROY]
-    kind_to_plural = {
-        "Dashboard": "dashboards",
-        "AlertRule": "alertrules",
-        "RecordingRule": "recordingrules",
-        "Folder": "folders",
-    }
 
     if dry_run:
-        # W trybie planu: walidacja serwerowa (dry-run) dla dodawanych/zmienianych zasobów
         if push_items:
             cmd = [gcx_bin, "resources", "validate"]
             for item in push_items:
@@ -389,40 +585,31 @@ def build_gcx_delta_commands(
             commands.append(cmd)
         return commands
 
-    # Tryb deploy:
-    # 0. Pre-flight validate wszystkich wypychanych plików przed jakimkolwiek zapisem do Grafany
     if push_items:
         validate_cmd = [gcx_bin, "resources", "validate"]
         for item in push_items:
             validate_cmd.extend(["-p", str(item.repo_path)])
         commands.append(validate_cmd)
 
-        # 1. Skonsolidowany push wszystkich dodawanych/zmienianych zasobów w jednym poleceniu GCX.
-        # Zasoby są uporządkowane topologicznie:
-        # najpierw Foldery od poziomu L1 do L4 (rodzic przed dzieckiem),
-        # a następnie Dashboardy i AlertRules należące do tych folderów.
         sorted_pushes = sorted(
             push_items,
-            key=lambda i: (0 if i.kind == "Folder" else 1, i.depth, str(i.repo_path)),
+            key=lambda i: (REGISTRY.get_apply_priority(i.kind), i.depth, str(i.repo_path)),
         )
         push_cmd = [gcx_bin, "resources", "push"]
         for item in sorted_pushes:
             push_cmd.extend(["-p", str(item.repo_path)])
         commands.append(push_cmd)
 
-    # 2. Delete usuniętych Dashboardów i AlertRules
     resource_destroys = [i for i in destroy_items if i.kind != "Folder"]
-    if resource_destroys:
-        selectors = [f"{kind_to_plural.get(i.kind, f'{i.kind.lower()}s')}/{i.name}" for i in resource_destroys]
-        cmd = [gcx_bin, "resources", "delete", *selectors, "-y"]
-        commands.append(cmd)
+    for prio in sorted({REGISTRY.get_apply_priority(i.kind) for i in resource_destroys}, reverse=True):
+        level_items = [i for i in resource_destroys if REGISTRY.get_apply_priority(i.kind) == prio]
+        selectors = [f"{REGISTRY.get_plural(i.kind)}/{i.name}" for i in level_items]
+        commands.append([gcx_bin, "resources", "delete", *selectors, "-y"])
 
-    # 4. Delete usuniętych Folderów od najgłębszego do najpłytszego (L4 -> L1)
     folder_destroys = [i for i in destroy_items if i.kind == "Folder"]
     for depth in sorted({i.depth for i in folder_destroys}, reverse=True):
         level_folders = [i for i in folder_destroys if i.depth == depth]
         selectors = [f"folders/{i.name}" for i in level_folders]
-        cmd = [gcx_bin, "resources", "delete", *selectors, "-y"]
-        commands.append(cmd)
+        commands.append([gcx_bin, "resources", "delete", *selectors, "-y"])
 
     return commands

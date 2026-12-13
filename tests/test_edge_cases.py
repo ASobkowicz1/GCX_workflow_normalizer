@@ -864,3 +864,48 @@ def test_deleted_unmanaged_raw_manifest_is_not_scheduled_for_destroy(tmp_path: P
     assert len(plan.to_destroy) == 0
 
 
+def test_batch_push_diagnostics_uses_readonly_validate_for_dashboards_and_folders(capsys) -> None:
+    """
+    Sprawdza, że podczas diagnostyki nieudanego zbiorczego `push`:
+    - `folder.yaml` oraz `d-*.yaml` (wspierające server-side dry-run) są badane bezinwazyjnie przez `validate`
+      (nigdy nie są ponownie wypychane przez `push`, więc nie podbijają `version` w Grafanie),
+    - `a-*.yaml` (AlertRule bez server-side dry-run) jest badane przez `push`, aby wydobyć realny błąd API.
+    """
+    cmd = [
+        "gcx",
+        "resources",
+        "push",
+        "-p",
+        "data/PRD/folder.yaml",
+        "-p",
+        "data/PRD/d-good-dash.yaml",
+        "-p",
+        "data/PRD/a-bad-alert.yaml",
+    ]
+    recorded_cmds: list[list[str]] = []
+
+    def fake_run(call_cmd: list[str], *args, **kwargs):
+        recorded_cmds.append(call_cmd)
+        if len(recorded_cmds) == 1:
+            return MagicMock(returncode=4, stdout="", stderr="warn: 1 resource(s) failed to push")
+        if call_cmd[-1].endswith("a-bad-alert.yaml"):
+            return MagicMock(returncode=4, stdout="", stderr="error: invalid promql expression")
+        return MagicMock(returncode=0, stdout="✔ No errors found.", stderr="")
+
+    with patch("subprocess.run", side_effect=fake_run):
+        exit_code = _execute_commands([cmd], repo_root=Path("/fake"), is_apply=True, data_dir="data")
+
+    assert exit_code == 4
+    # Wywołania diagnostyczne (indeksy 1..3): validate dla folderu i dashboardu, push tylko dla alertu
+    assert recorded_cmds[1][:3] == ["gcx", "resources", "validate"]
+    assert recorded_cmds[1][-1] == "data/PRD/folder.yaml"
+    assert recorded_cmds[2][:3] == ["gcx", "resources", "validate"]
+    assert recorded_cmds[2][-1] == "data/PRD/d-good-dash.yaml"
+    assert recorded_cmds[3][:3] == ["gcx", "resources", "push"]
+    assert recorded_cmds[3][-1] == "data/PRD/a-bad-alert.yaml"
+
+    captured = capsys.readouterr()
+    assert "PRD/a-bad-alert.yaml" in captured.out
+    assert "invalid promql expression" in captured.out
+
+

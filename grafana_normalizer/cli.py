@@ -10,13 +10,25 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from grafana_normalizer.config import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_GCX_BIN,
+    DEFAULT_OPERATIONS_DIR,
+)
+from grafana_normalizer.live_state import fetch_live_managed_resources
+from grafana_normalizer.parser import detect_and_parse
 from grafana_normalizer.planner import (
     build_delta_plan,
     build_gcx_delta_commands,
+    build_live_state_plan,
     format_terraform_summary,
 )
 from grafana_normalizer.plugins import DEFAULT_PLUGINS_DIR, validate_plan_resources
-from grafana_normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.reconciler import (
+    reconcile_data_directory,
+    reconcile_operations_directory,
+)
+from grafana_normalizer.resources import REGISTRY
 
 
 def _write_summary(markdown: str, output_file: Path | None = None) -> None:
@@ -142,13 +154,26 @@ def _extract_error_detail(stdout: str, stderr: str, default_code: int) -> str:
             reasons.append(line)
 
     if reasons:
-        seen = set()
-        unique = [r for r in reasons if not (r in seen or seen.add(r))]
+        unique = list(dict.fromkeys(reasons))
         return "; ".join(unique[:3])
 
     if default_code == 4:
         return "Rejected by Grafana API (exit code 4: Schema/field validation error or parent folder restriction)"
     return f"Failed with exit code {default_code}"
+
+
+def _supports_server_dry_run(file_arg: str, repo_root: Path) -> bool:
+    """
+    Określa, czy dany plik zasobu wspiera serwerową walidację `gcx resources validate` bez zapisu.
+    Dzięki temu podczas diagnostyki błędnego `push` nie wypychamy ponownie poprawnych Dashboardów/Folderów.
+    """
+    abs_path = (repo_root / file_arg).resolve()
+    if abs_path.is_file():
+        parsed = detect_and_parse(abs_path)
+        handler = REGISTRY.get_by_kind(parsed.resource_kind or "")
+        if handler is not None:
+            return handler.supports_server_dry_run
+    return not Path(file_arg).name.startswith(("a-", "r-"))
 
 
 def _diagnose_batch_failure(
@@ -158,7 +183,8 @@ def _diagnose_batch_failure(
 ) -> list[tuple[str, str]]:
     """
     Uruchamia precyzyjną diagnostykę per-plik, gdy skonsolidowane polecenie (validate lub push) zawiedzie.
-    Bada każdy plik z paczki z osobna i zbiera pełną listę wszystkich uszkodzonych zasobów naraz.
+    Dla zasobów wspierających server-side dry-run (np. Dashboard, Folder) zawsze używa bezinwazyjnego `validate`,
+    unikając ponownego zapisu poprawnych zasobów i podbijania im `version` w Grafanie.
     """
     data_prefix = _normalize_data_prefix(data_dir)
     gcx_bin = cmd[0]
@@ -167,7 +193,12 @@ def _diagnose_batch_failure(
 
     failures: list[tuple[str, str]] = []
     for f in files:
-        single_cmd = [gcx_bin, "resources", action, "-p", f]
+        probe_action = (
+            "push"
+            if (action == "push" and not _supports_server_dry_run(f, repo_root))
+            else "validate"
+        )
+        single_cmd = [gcx_bin, "resources", probe_action, "-p", f]
         proc = subprocess.run(single_cmd, cwd=repo_root, capture_output=True, text=True)
         if proc.returncode != 0:
             detail = _extract_error_detail(proc.stdout, proc.stderr, proc.returncode)
@@ -336,8 +367,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--data-dir",
-        default="grafana",
-        help="Subdirectory with Grafana resources (default: grafana)",
+        default=DEFAULT_DATA_DIR,
+        help=f"Subdirectory with folder-scoped Grafana resources (default: {DEFAULT_DATA_DIR})",
+    )
+    parser.add_argument(
+        "--operations-dir",
+        default=DEFAULT_OPERATIONS_DIR,
+        help=f"Subdirectory with global/instance-scoped Grafana resources (default: {DEFAULT_OPERATIONS_DIR})",
     )
     parser.add_argument(
         "--base-ref", default="HEAD", help="Base Git ref for diff comparison (e.g. origin/prd)"
@@ -347,12 +383,18 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Target Git ref for deploy mode (e.g. HEAD)",
     )
-    parser.add_argument(
+    diff_mode = parser.add_mutually_exclusive_group()
+    diff_mode.add_argument(
         "--skip-diff",
         action="store_true",
-        help="Process and validate all files in data directory without git diff (works on plain folders outside Git)",
+        help="Process and validate all files in data/operations directories without git diff (works outside Git)",
     )
-    parser.add_argument("--gcx-bin", default="./gcx", help="Path to gcx binary")
+    diff_mode.add_argument(
+        "--live",
+        action="store_true",
+        help="Compare repository state 1:1 against live Grafana Cloud API via `gcx resources pull` (drift audit & reconcile)",
+    )
+    parser.add_argument("--gcx-bin", default=DEFAULT_GCX_BIN, help="Path to gcx binary")
     parser.add_argument(
         "--skip-gcx", action="store_true", help="Only generate execution plan without invoking gcx"
     )
@@ -363,7 +405,12 @@ def main(argv: list[str] | None = None) -> int:
         "--plugins-dir",
         type=Path,
         default=None,
-        help="Path to directory containing mutating/ and validating/ plugins",
+        help="Path to directory containing layered plugins (default/ + <env>/)",
+    )
+    parser.add_argument(
+        "--env",
+        default=os.environ.get("GRAFANA_ENV"),
+        help="Target stack/environment for layered plugins, e.g. dev, tech, prd (fallback: GRAFANA_ENV)",
     )
     parser.add_argument(
         "--no-plugins",
@@ -374,27 +421,102 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
     data_root = repo_root / args.data_dir
+    operations_subdir: str | None = args.operations_dir or None
+    operations_root = (repo_root / operations_subdir) if operations_subdir else None
     plugins_dir: Path | None = (
         None
         if args.no_plugins
         else (args.plugins_dir.resolve() if args.plugins_dir else DEFAULT_PLUGINS_DIR)
     )
 
+    if args.live:
+        # Tryb Live Sync (porównanie 1:1 repozytorium z żywym API Grafany przez `gcx resources pull`)
+        rec_data = reconcile_data_directory(
+            data_root,
+            dry_run=False,
+            plugins_dir=plugins_dir,
+            gcx_bin=args.gcx_bin,
+            env=args.env,
+        )
+        all_issues = list(rec_data.issues)
+        if operations_root is not None and operations_root.exists():
+            rec_ops = reconcile_operations_directory(
+                operations_root,
+                dry_run=False,
+                plugins_dir=plugins_dir,
+                env=args.env,
+            )
+            all_issues.extend(rec_ops.issues)
+
+        print("## Fetching live resources state from Grafana...")
+        try:
+            live_resources = fetch_live_managed_resources(gcx_bin=args.gcx_bin)
+        except RuntimeError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"## Found {len(live_resources)} repository managed resources in Grafana.\n"
+        )
+
+        is_apply = args.mode == "deploy"
+        plan = build_live_state_plan(
+            repo_root=repo_root,
+            live_resources=live_resources,
+            data_subdir=args.data_dir,
+            operations_subdir=operations_subdir,
+            issues=all_issues,
+        )
+        if not is_apply and plugins_dir is not None:
+            validate_plan_resources(
+                plan=plan,
+                repo_root=repo_root,
+                plugins_dir=plugins_dir,
+                env=args.env,
+            )
+        summary_md = format_terraform_summary(plan, is_apply=is_apply, is_live=True)
+        _write_summary(summary_md, args.summary_file)
+
+        if plan.has_errors:
+            return 1
+
+        if not args.skip_gcx and plan.items:
+            commands = build_gcx_delta_commands(
+                plan,
+                gcx_bin=args.gcx_bin,
+                dry_run=not is_apply,
+            )
+            return _execute_commands(
+                commands, repo_root, is_apply=is_apply, data_dir=args.data_dir
+            )
+        return 0
+
     if args.mode == "plan":
-        # 1. Normalizacja plików w katalogu grafana/ (wraz z wtyczkami mutating/*.py i rozwiązywaniem folder_owner.yaml)
-        rec_result = reconcile_data_directory(
+        # 1. Normalizacja plików w katalogach grafana/ i operations/ (wraz z wtyczkami mutating/*.py)
+        rec_data = reconcile_data_directory(
             data_root,
             dry_run=False,
             plugins_dir=plugins_dir,
             gcx_bin=None if args.skip_gcx else args.gcx_bin,
+            env=args.env,
         )
+        all_issues = list(rec_data.issues)
+        if operations_root is not None and operations_root.exists():
+            rec_ops = reconcile_operations_directory(
+                operations_root,
+                dry_run=False,
+                plugins_dir=plugins_dir,
+                env=args.env,
+            )
+            all_issues.extend(rec_ops.issues)
+
         # 2. Wyliczenie planu zmian względem base_ref (lub pełny skan dysku przy --skip-diff)
         plan = build_delta_plan(
             repo_root=repo_root,
             data_subdir=args.data_dir,
+            operations_subdir=operations_subdir,
             base_ref=args.base_ref,
             target_ref=None,
-            issues=rec_result.issues,
+            issues=all_issues,
             skip_diff=args.skip_diff,
         )
         # 3. Uruchomienie wtyczek validating/*.py wyłącznie dla zmienionych zasobów (CREATE / UPDATE)
@@ -403,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan=plan,
                 repo_root=repo_root,
                 plugins_dir=plugins_dir,
+                env=args.env,
             )
         summary_md = format_terraform_summary(plan, is_apply=False)
         _write_summary(summary_md, args.summary_file)
@@ -425,6 +548,7 @@ def main(argv: list[str] | None = None) -> int:
         plan = build_delta_plan(
             repo_root=repo_root,
             data_subdir=args.data_dir,
+            operations_subdir=operations_subdir,
             base_ref=args.base_ref,
             target_ref=target_ref,
             skip_diff=args.skip_diff,

@@ -1,4 +1,4 @@
-"""Dedykowany zestaw testów jednostkowych i integracyjnych dla narzędzia grafana-live-sync (moduł live_sync)."""
+"""Zestaw testów jednostkowych i integracyjnych dla zunifikowanego trybu `--live` (Live Drift Auditor & Reconciler)."""
 
 import json
 from pathlib import Path
@@ -6,20 +6,20 @@ from unittest.mock import MagicMock, patch
 
 import yaml
 
-from live_sync.cli import main as live_sync_cli_main
-from live_sync.grafana_state import (
+from grafana_normalizer.cli import main as cli_main
+from grafana_normalizer.live_state import (
     LiveGrafanaResource,
     canonicalize_spec,
     fetch_live_managed_resources,
     is_managed_uid,
 )
-from live_sync.models import PlanActionType
-from live_sync.planner import (
+from grafana_normalizer.models import PlanActionType
+from grafana_normalizer.planner import (
     build_gcx_delta_commands,
     build_live_state_plan,
     format_terraform_summary,
 )
-from live_sync.reconciler import reconcile_data_directory
+from grafana_normalizer.reconciler import reconcile_data_directory
 
 
 def _create_sample_local_repo(repo_dir: Path) -> Path:
@@ -196,7 +196,7 @@ def test_live_sync_plan_zero_changes_when_matching(tmp_path: Path) -> None:
     plan = build_live_state_plan(repo_root=repo, live_resources=live_resources, data_subdir="grafana")
     assert len(plan.items) == 0
 
-    summary = format_terraform_summary(plan, is_apply=False)
+    summary = format_terraform_summary(plan, is_apply=False, is_live=True)
     assert "No changes. Grafana state matches repository (0 to add, 0 to change, 0 to destroy)." in summary
 
 
@@ -335,8 +335,8 @@ def test_fetch_live_managed_resources_with_mocked_gcx_pull(tmp_path: Path) -> No
 
 def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
     """
-    Sprawdza uruchomienie CLI narzędzia live_sync w trybie plan z flagami --skip-gcx i --summary-file.
-    Weryfikujemy poprawny kod wyjścia (0) oraz wygenerowanie pliku raportu Markdown.
+    Sprawdza uruchomienie zunifikowanego CLI `grafana_normalizer plan --live`
+    z flagami `--skip-gcx` i `--summary-file`.
     """
     repo = _create_sample_local_repo(tmp_path / "repo")
     summary_file = repo / "plan-summary.md"
@@ -349,9 +349,10 @@ def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
         return res
 
     with patch("subprocess.run", side_effect=fake_subprocess_run):
-        exit_code = live_sync_cli_main(
+        exit_code = cli_main(
             [
                 "plan",
+                "--live",
                 "--repo-root",
                 str(repo),
                 "--data-dir",
@@ -460,3 +461,55 @@ def test_live_sync_folder_owner_yaml_and_drift_detection(tmp_path: Path) -> None
         repo_root=repo, live_resources=fetched_live, data_subdir="grafana"
     )
     assert plan_synced.items == []
+
+
+def test_canonicalize_spec_dashboard_ignores_server_defaults_and_detects_real_drift() -> None:
+    """
+    Sprawdza, że kanonizacja `Dashboard` ignoruje domyślne pola dopisywane przez serwer Grafany
+    (wbudowane `Annotations & Alerts`, `schemaVersion`, puste `links`/`tags`, `editable: True`, itp.),
+    natomiast nadal wyłapuje realny drift (np. zmianę panelu, tagu lub `editable: False`).
+    """
+    spec_git = {
+        "title": "Checkout Overview",
+        "schemaVersion": 39,
+        "panels": [{"id": 1, "title": "Latency"}],
+    }
+    spec_from_grafana = {
+        "title": "Checkout Overview",
+        "schemaVersion": 41,  # Zmigrowane automatycznie przez backend Grafany
+        "iteration": 1734000000000,
+        "id": 77,
+        "uid": "d-1234567890abcdef1234",
+        "version": 5,
+        "editable": True,
+        "fiscalYearStartMonth": 0,
+        "graphTooltip": 0,
+        "liveNow": False,
+        "preload": False,
+        "weekStart": "",
+        "description": "",
+        "tags": [],
+        "links": [],
+        "templating": {"list": []},
+        "annotations": {
+            "list": [
+                {
+                    "builtIn": 1,
+                    "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+                    "enable": True,
+                    "hide": True,
+                    "name": "Annotations & Alerts",
+                    "type": "dashboard",
+                }
+            ]
+        },
+        "panels": [{"id": 1, "title": "Latency"}],
+    }
+
+    assert canonicalize_spec("Dashboard", spec_git) == canonicalize_spec(
+        "Dashboard", spec_from_grafana
+    )
+
+    # Realny drift (np. wyłączona edycja albo dodany tag) musi zostać wykryty
+    drifted = {**spec_from_grafana, "editable": False}
+    assert canonicalize_spec("Dashboard", spec_git) != canonicalize_spec("Dashboard", drifted)

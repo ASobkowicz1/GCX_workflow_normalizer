@@ -33,10 +33,13 @@ SLUG_CLEANUP_RE = re.compile(r"[^a-z0-9]+")
 
 def is_managed_uid(name: str) -> bool:
     """
-    Sprawdza, czy UID zasobu pasuje do naszego deterministycznego formatu `^(f|d|a|r)-[0-9a-f]{20}$`.
+    Sprawdza, czy UID zasobu pasuje do deterministycznego formatu któregoś z zarejestrowanych zasobów
+    (np. `^(f|d|a|r)-...` oraz dowolnych prefiksów z `REGISTRY`).
     Zasoby stworzone ręcznie w UI Grafany mają inny format UID, więc są w 100% chronione przed usunięciem.
     """
-    return bool(MANAGED_UID_PATTERN.match(name))
+    from grafana_normalizer.resources import REGISTRY
+
+    return REGISTRY.is_managed_uid(name)
 
 
 def get_canonical_folder_path(root_path: Path, target_path: Path) -> str | None:

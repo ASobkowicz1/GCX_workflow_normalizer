@@ -2,8 +2,9 @@
 Wtyczka mutująca usuwająca powiązania AlertRule z panelami dashboardów (panelRef oraz __dashboardUid__/__panelId__).
 
 Pliki zaczynające się od znaku `_` są automatycznie pomijane przez loader wtyczek.
-Aby aktywować tę wtyczkę w pipeline CI, usuń znak `_` z początku nazwy pliku
-(np. `mv _02_strip_alert_panel_links.py 02_strip_alert_panel_links.py`).
+Aby aktywować tę wtyczkę globalnie (dla wszystkich stacków), usuń `_` w `plugins/default/mutating/`.
+Aby aktywować ją tylko dla jednego stacka (np. PRD), skopiuj plik jako
+`plugins/prd/mutating/02_strip_alert_panel_links.py`.
 """
 
 from typing import Any

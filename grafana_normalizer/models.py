@@ -13,9 +13,11 @@ class FileKind(StrEnum):
     CANONICAL_DASHBOARD = "canonical_dashboard"
     CANONICAL_ALERTRULE = "canonical_alertrule"
     CANONICAL_RECORDINGRULE = "canonical_recordingrule"
+    CANONICAL_RESOURCE = "canonical_resource"
     RAW_UI_DASHBOARD = "raw_ui_dashboard"
     RAW_UI_ALERTRULE = "raw_ui_alertrule"
     RAW_UI_RECORDINGRULE = "raw_ui_recordingrule"
+    RAW_RESOURCE = "raw_resource"
     FOLDER_OWNER = "folder_owner"
     IGNORED = "ignored"
     INVALID = "invalid"
@@ -45,6 +47,13 @@ class ParsedFile:
     data: dict[str, Any] | None = None
     title: str | None = None
     error: str | None = None
+    resource_kind: str | None = None
+    is_raw: bool = False
+
+    @property
+    def is_canonical_resource(self) -> bool:
+        """Zwraca True, jeśli plik jest kanonicznym manifestem dowolnego zasobu z rejestru."""
+        return self.resource_kind is not None and not self.is_raw
 
 
 @dataclass

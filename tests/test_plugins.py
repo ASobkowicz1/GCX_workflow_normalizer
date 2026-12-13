@@ -571,7 +571,7 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     plugins_dir = tmp_path / "plugins"
     mutating_dir = plugins_dir / "mutating"
     mutating_dir.mkdir(parents=True)
-    src_plugin = DEFAULT_PLUGINS_DIR / "mutating" / "_02_strip_alert_panel_links.py"
+    src_plugin = DEFAULT_PLUGINS_DIR / "default" / "mutating" / "_02_strip_alert_panel_links.py"
     assert src_plugin.is_file()
     shutil.copy2(src_plugin, mutating_dir / "02_strip_alert_panel_links.py")
 
@@ -646,3 +646,206 @@ def test_folder_supported_in_mutating_and_validating_plugins(tmp_path: Path) -> 
     folder_doc = yaml.safe_load((app_dir / "folder.yaml").read_text(encoding="utf-8"))
     assert folder_doc["spec"]["description"] == "Managed: Applications/Checkout"
     assert "Subfolder has no folder_owner.yaml defined" in summary_file.read_text(encoding="utf-8")
+
+
+def test_layered_plugins_inherit_override_interleave_disable_and_ctx_env(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """
+    Sprawdza wszystkie mechanizmy warstwowych wtyczek (`default/` + `<env>/`):
+    1. Dziedziczenie z `default/` + przekazywanie `ctx.env` (nawet gdy katalog `<env>/` nie istnieje, np. `dev`).
+    2. Przeplatanie alfabetyczne między warstwami (`01_base` z default -> `05_prd` z prd -> `10_tail` z default).
+    3. Nadpisanie pliku o tej samej nazwie (`10_quality.py`: WARNING w `default/` -> ERROR w `prd/`).
+    4. Wyłączenie odziedziczonej wtyczki 1-linijkowym `DISABLED = True` (w `tech/validating/10_quality.py`).
+    5. Automatyczny odczyt środowiska ze zmiennej `GRAFANA_ENV` przy braku flagi `--env`.
+    """
+    plugins_dir = tmp_path / "plugins"
+    for rel in (
+        "default/mutating",
+        "default/validating",
+        "prd/mutating",
+        "prd/validating",
+        "tech/validating",
+    ):
+        (plugins_dir / rel).mkdir(parents=True)
+
+    # Warstwa default: 2 mutatory (01 i 10) + 1 walidator (10 -> WARNING)
+    (plugins_dir / "default" / "mutating" / "01_base.py").write_text(
+        "def mutate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        manifest['spec'].setdefault('tags', []).append(f'01-base:{ctx.env}')\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "default" / "mutating" / "10_tail.py").write_text(
+        "def mutate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        manifest['spec'].setdefault('tags', []).append('10-tail')\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "default" / "validating" / "10_quality.py").write_text(
+        "def validate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        return [ctx.warning(f'DEFAULT_WARN:{ctx.env}')]\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    # Nakładka PRD: mutator 05 wpleciony pomiędzy 01 a 10 + nadpisanie 10_quality.py (ERROR!)
+    (plugins_dir / "prd" / "mutating" / "05_prd_middle.py").write_text(
+        "def mutate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        manifest['spec'].setdefault('tags', []).append('05-prd')\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "prd" / "validating" / "10_quality.py").write_text(
+        "def validate(manifest, ctx):\n"
+        "    if ctx.kind == 'Dashboard':\n"
+        "        return [ctx.error(f'PRD_STRICT_ERROR:{ctx.env}')]\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    # Nakładka TECH: 1-linijkowe wyłączenie domyślnego 10_quality.py bez definiowania funkcji `validate`
+    (plugins_dir / "tech" / "validating" / "10_quality.py").write_text(
+        "DISABLED = True\n",
+        encoding="utf-8",
+    )
+
+    def _prepare_data(subdir: str) -> Path:
+        root = tmp_path / subdir
+        app_dir = root / "Applications" / "Frontend"
+        app_dir.mkdir(parents=True)
+        (app_dir / "raw.json").write_text(
+            json.dumps({"title": "Env Test", "schemaVersion": 39, "panels": []}),
+            encoding="utf-8",
+        )
+        return root
+
+    monkeypatch.delenv("GRAFANA_ENV", raising=False)
+
+    # 1. --env dev (katalog plugins/dev/ nie istnieje -> działa czysty default z ctx.env == "dev")
+    dev_dir = _prepare_data("data_dev")
+    dev_summary = tmp_path / "dev.md"
+    exit_dev = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(dev_dir),
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "dev",
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(dev_summary),
+        ]
+    )
+    assert exit_dev == 0
+    dev_dash = yaml.safe_load(
+        (dev_dir / "Applications" / "Frontend" / "d-env-test.yaml").read_text(encoding="utf-8")
+    )
+    assert dev_dash["spec"]["tags"] == ["01-base:dev", "10-tail"]
+    dev_md = dev_summary.read_text(encoding="utf-8")
+    assert "DEFAULT_WARN:dev" in dev_md
+    assert "PRD_STRICT_ERROR" not in dev_md
+
+    # 2. --env prd (przeplatanie 01 -> 05 -> 10 oraz nadpisanie 10_quality.py -> ERROR, kod wyjścia 1)
+    prd_dir = _prepare_data("data_prd")
+    prd_summary = tmp_path / "prd.md"
+    exit_prd = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(prd_dir),
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "PRD",
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(prd_summary),
+        ]
+    )
+    assert exit_prd == 1
+    prd_dash = yaml.safe_load(
+        (prd_dir / "Applications" / "Frontend" / "d-env-test.yaml").read_text(encoding="utf-8")
+    )
+    assert prd_dash["spec"]["tags"] == ["01-base:prd", "05-prd", "10-tail"]
+    prd_md = prd_summary.read_text(encoding="utf-8")
+    assert "PRD_STRICT_ERROR:prd" in prd_md
+    assert "DEFAULT_WARN" not in prd_md
+
+    # 3. --env tech (DISABLED = True wyłącza 10_quality.py z default, zero ostrzeżeń i błędów)
+    tech_dir = _prepare_data("data_tech")
+    tech_summary = tmp_path / "tech.md"
+    exit_tech = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(tech_dir),
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "tech",
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(tech_summary),
+        ]
+    )
+    assert exit_tech == 0
+    tech_md = tech_summary.read_text(encoding="utf-8")
+    assert "DEFAULT_WARN" not in tech_md
+    assert "PRD_STRICT_ERROR" not in tech_md
+
+    # 4. Fallback na zmienną środowiskową GRAFANA_ENV=prd bez flagi --env
+    monkeypatch.setenv("GRAFANA_ENV", "prd")
+    env_var_dir = _prepare_data("data_env_var")
+    env_var_summary = tmp_path / "env_var.md"
+    exit_env_var = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(env_var_dir),
+            "--plugins-dir",
+            str(plugins_dir),
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(env_var_summary),
+        ]
+    )
+    assert exit_env_var == 1
+    assert "PRD_STRICT_ERROR:prd" in env_var_summary.read_text(encoding="utf-8")
+
+
+def test_invalid_plugin_env_name_rejected(tmp_path: Path) -> None:
+    """Sprawdza odrzucenie niebezpiecznych lub zastrzeżonych nazw środowisk w `--env`."""
+    data_dir = tmp_path / "grafana"
+    app_dir = data_dir / "Applications" / "Frontend"
+    app_dir.mkdir(parents=True)
+    (app_dir / "dash.json").write_text(
+        json.dumps({"title": "Bad Env Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    for bad_env in ("../evil", "mutating", ".hidden"):
+        summary_file = tmp_path / f"bad_{bad_env.replace('/', '_').replace('.', '_')}.md"
+        exit_code = cli_main(
+            [
+                "plan",
+                "--data-dir",
+                str(data_dir),
+                "--env",
+                bad_env,
+                "--skip-diff",
+                "--skip-gcx",
+                "--summary-file",
+                str(summary_file),
+            ]
+        )
+        assert exit_code == 1
+        assert "Invalid plugin environment name" in summary_file.read_text(encoding="utf-8")

@@ -630,3 +630,32 @@ def test_folder_owner_yaml_validation_errors_and_empty_folder_cleanup(tmp_path: 
     assert res_step2.issues == []
     assert not active_dir.exists()
     assert not (clean_data / "Applications").exists()
+
+
+def test_two_phase_atomic_reconcile_leaves_disk_untouched_on_error(tmp_path: Path) -> None:
+    """
+    Sprawdza dwufazowy atomowy zapis w `reconcile_data_directory`:
+    Gdy folder B zawiera błąd walidacji (np. kolizję nazw lub uszkodzony plik), poprawny folder A
+    NIE może zostać częściowo zmodyfikowany ani pozbawiony surowego pliku źródłowego.
+    """
+    valid_dir = tmp_path / "Applications" / "ValidApp"
+    broken_dir = tmp_path / "Applications" / "BrokenApp"
+    valid_dir.mkdir(parents=True)
+    broken_dir.mkdir(parents=True)
+
+    valid_raw = valid_dir / "raw-valid.json"
+    valid_raw.write_text(
+        json.dumps({"title": "Valid Dash", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+    (broken_dir / "broken.json").write_text("{corrupted json", encoding="utf-8")
+
+    res = reconcile_data_directory(tmp_path)
+    assert res.has_errors
+    # Zero zapisów i zero skasowanych plików na dysku (pełna atomowość!)
+    assert res.written_files == []
+    assert res.deleted_raw_files == []
+    assert res.deleted_empty_folders == []
+    assert valid_raw.exists()
+    assert not (valid_dir / "d-valid-dash.yaml").exists()
+    assert not (valid_dir / "folder.yaml").exists()

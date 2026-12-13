@@ -6,7 +6,7 @@ readme = "README.md"
 authors = [
     { name = "Adam Sobkowicz", email = "adamsobkowicz0@gmail.com" }
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "pyyaml>=6.0.3",
 ]
@@ -19,6 +19,7 @@ package = false
 
 [dependency-groups]
 dev = [
+    "pyright>=1.1.400",
     "pytest>=9.2.0",
     "ruff>=0.17.3",
     "types-pyyaml>=6.0.12.20260906",
@@ -26,7 +27,7 @@ dev = [
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.lint]
 # E = pycodestyle errors, F = pyflakes, I = isort, B = bugbear, UP = pyupgrade, SIM = simplify, PTH = wymuszanie pathlib zamiast os.path!
@@ -34,8 +35,13 @@ select = ["E", "F", "I", "B", "UP", "SIM", "PTH"]
 ignore = ["E501", "W291", "W292", "W293"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["grafana_normalizer", "live_sync"]
+known-first-party = ["grafana_normalizer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = [".", "grafana-live-sync"]
+pythonpath = ["."]
+
+[tool.pyright]
+include = ["grafana_normalizer", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"

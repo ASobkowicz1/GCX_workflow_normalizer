@@ -3,10 +3,14 @@
 import copy
 from typing import Any
 
+from grafana_normalizer.config import (
+    CANONICAL_ALERT_API_VERSION,
+    CANONICAL_DASHBOARD_V1_API_VERSION,
+    CANONICAL_DASHBOARD_V2_API_VERSION,
+    CANONICAL_FOLDER_API_VERSION,
+    CANONICAL_IAM_API_VERSION,
+)
 from grafana_normalizer.models import ParsedFile
-
-CANONICAL_ALERT_API_VERSION = "rules.alerting.grafana.app/v1beta1"
-CANONICAL_IAM_API_VERSION = "iam.grafana.app/v0alpha1"
 
 
 def build_folder_manifest(
@@ -36,7 +40,7 @@ def build_folder_manifest(
             }
         ]
     return {
-        "apiVersion": "folder.grafana.app/v1",
+        "apiVersion": CANONICAL_FOLDER_API_VERSION,
         "kind": "Folder",
         "metadata": metadata,
         "spec": {
@@ -57,12 +61,12 @@ def normalize_dashboard(parsed: ParsedFile, folder_uid: str, dashboard_uid: str)
     raw = copy.deepcopy(parsed.data)
     raw_spec = raw.get("spec")
     if isinstance(raw_spec, dict):
-        api_version = str(raw.get("apiVersion", "dashboard.grafana.app/v2"))
+        api_version = str(raw.get("apiVersion", CANONICAL_DASHBOARD_V2_API_VERSION))
         if api_version in ("dashboard.grafana.app/v0alpha1", "dashboard.grafana.app/v1beta1"):
-            api_version = "dashboard.grafana.app/v1"
+            api_version = CANONICAL_DASHBOARD_V1_API_VERSION
         spec: dict[str, Any] = raw_spec
     else:
-        api_version = "dashboard.grafana.app/v1"
+        api_version = CANONICAL_DASHBOARD_V1_API_VERSION
         spec = raw
 
     # Czyszczenie pól środowiskowych z definicji dashboardu
