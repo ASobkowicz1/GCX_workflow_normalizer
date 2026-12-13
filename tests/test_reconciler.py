@@ -339,7 +339,7 @@ def test_mixed_alert_and_recording_rules_group_export_split_into_individual_file
 
 
 def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_path: Path) -> None:
-    """Sprawdza, czy po zmianie CANONICAL_ALERT_API_VERSION istniejące kanoniczne pliki v0alpha1 są aktualizowane do v1beta1."""
+    """Sprawdza, czy po zmianie CANONICAL_ALERT_API_VERSION (v1beta1 -> v1) istniejące pliki są automatycznie migrowane."""
     from grafana_normalizer.paths import generate_uid
 
     folder = tmp_path / "PRD - Applications"
@@ -350,7 +350,7 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
 
     alert_path = folder / "a-cpu-alert.yaml"
     alert_manifest = {
-        "apiVersion": "rules.alerting.grafana.app/v0alpha1",
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
         "kind": "AlertRule",
         "metadata": {
             "name": expected_alert_uid,
@@ -366,7 +366,7 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
 
     rec_path = folder / "r-cpu-metric.yaml"
     rec_manifest = {
-        "apiVersion": "rules.alerting.grafana.app/v0alpha1",
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
         "kind": "RecordingRule",
         "metadata": {
             "name": expected_rec_uid,
@@ -382,8 +382,8 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
     }
     rec_path.write_text(yaml.safe_dump(rec_manifest), encoding="utf-8")
 
-    # Symulujemy zmianę wersji kanonicznej na v1beta1
-    with patch("grafana_normalizer.transformer.CANONICAL_ALERT_API_VERSION", "rules.alerting.grafana.app/v1beta1"):
+    # Symulujemy przyszłe podbicie wersji kanonicznej z v1beta1 na nową wersję v1
+    with patch("grafana_normalizer.transformer.CANONICAL_ALERT_API_VERSION", "rules.alerting.grafana.app/v1"):
         res = reconcile_data_directory(tmp_path)
 
     assert not res.has_errors
@@ -392,11 +392,11 @@ def test_reconcile_migrates_alert_and_recording_rules_to_new_api_version(tmp_pat
 
     # Weryfikacja zaktualizowanych plików na dysku
     updated_alert = yaml.safe_load(alert_path.read_text(encoding="utf-8"))
-    assert updated_alert["apiVersion"] == "rules.alerting.grafana.app/v1beta1"
+    assert updated_alert["apiVersion"] == "rules.alerting.grafana.app/v1"
     assert updated_alert["metadata"]["name"] == expected_alert_uid
 
     updated_rec = yaml.safe_load(rec_path.read_text(encoding="utf-8"))
-    assert updated_rec["apiVersion"] == "rules.alerting.grafana.app/v1beta1"
+    assert updated_rec["apiVersion"] == "rules.alerting.grafana.app/v1"
     assert updated_rec["metadata"]["name"] == expected_rec_uid
 
 
@@ -404,10 +404,10 @@ def test_folder_owner_yaml_resolves_code_and_exact_name_via_gcx_api_with_cache(
     tmp_path: Path,
 ) -> None:
     """
-    Sprawdza pełny cykl obsługi pliku `folder_owner.yaml`:
-    - Rozwiązywanie kodu organizacyjnego po `|` (`L5A2` -> `Cloud Operations Team | L5A2`) bez kolizji z `L5A20`.
+    Sprawdza pełny cykl obsługi pliku `folder_owner.yaml` w `resources/folder.py`:
+    - Jednorazowe pobranie katalogu zespołów przez `/api/teams/search?perpage=1000&page=1` na cały przebieg.
+    - Dokładne dopasowanie kodów ze wspólnym prefiksem (`L2B5` vs `L2B5I`, `L5A2` vs `L5A20`) bez kolizji.
     - Rozwiązywanie krótkiej pełnej nazwy zespołu na granicy 6 znaków (`DevOps`).
-    - Cache'owanie wywołań `gcx api` w obrębie jednego przebiegu.
     - Zachowanie `folder_owner.yaml` bez zmian oraz zachowanie `ownerReferences` w trybie offline (`gcx_bin=None`).
     - Automatyczną migrację `ownerReferences[].apiVersion` po zmianie `CANONICAL_IAM_API_VERSION`.
     - Usunięcie `ownerReferences` z `folder.yaml` po usunięciu `folder_owner.yaml`.
@@ -415,10 +415,14 @@ def test_folder_owner_yaml_resolves_code_and_exact_name_via_gcx_api_with_cache(
     checkout_dir = tmp_path / "Applications" / "Checkout"
     billing_dir = tmp_path / "Applications" / "Billing"
     cloud_dir = tmp_path / "Infrastructure" / "Cloud"
+    division_dir = tmp_path / "Infrastructure" / "Division"
+    subteam_dir = tmp_path / "Infrastructure" / "Subteam"
     for folder, title in (
         (checkout_dir, "Checkout Overview"),
         (billing_dir, "Billing Overview"),
         (cloud_dir, "Cloud Overview"),
+        (division_dir, "Division Overview"),
+        (subteam_dir, "Subteam Overview"),
     ):
         folder.mkdir(parents=True)
         (folder / "dash.json").write_text(
@@ -429,49 +433,47 @@ def test_folder_owner_yaml_resolves_code_and_exact_name_via_gcx_api_with_cache(
     (checkout_dir / "folder_owner.yaml").write_text("owner: L5A2\n", encoding="utf-8")
     (billing_dir / "folder_owner.yaml").write_text("owner: l5a2\n", encoding="utf-8")
     (cloud_dir / "folder_owner.yaml").write_text("owner: DevOps\n", encoding="utf-8")
+    (division_dir / "folder_owner.yaml").write_text("owner: L2B5\n", encoding="utf-8")
+    (subteam_dir / "folder_owner.yaml").write_text("owner: L2B5I\n", encoding="utf-8")
 
     called_paths: list[str] = []
+    all_teams_payload = {
+        "totalCount": 5,
+        "teams": [
+            {"uid": "uid-l5a20-other", "name": "Other Team | L5A20"},
+            {"uid": "dfmgiscb45csgf", "name": "Cloud Operations Team | L5A2"},
+            {"uid": "uid-devops-1", "name": "DevOps"},
+            {"uid": "uid-l2b5-div", "name": "IT Infrastructure Division | L2B5"},
+            {"uid": "uid-l2b5i-sub", "name": "Cloud Engineering Team | L2B5I"},
+        ],
+    }
 
     def fake_gcx_api(cmd: list[str], *args, **kwargs):
         called_paths.append(cmd[2])
         res = MagicMock()
         res.returncode = 0
         res.stderr = ""
-        if "query=L5A2" in cmd[2] or "query=l5a2" in cmd[2]:
-            res.stdout = json.dumps(
-                {
-                    "totalCount": 2,
-                    "teams": [
-                        {"uid": "uid-l5a20-other", "name": "Other Team | L5A20"},
-                        {"uid": "dfmgiscb45csgf", "name": "Cloud Operations Team | L5A2"},
-                    ],
-                }
-            )
-        elif "query=DevOps" in cmd[2]:
-            res.stdout = json.dumps(
-                {
-                    "totalCount": 1,
-                    "teams": [{"uid": "uid-devops-1", "name": "DevOps"}],
-                }
-            )
-        else:
-            res.stdout = json.dumps({"totalCount": 0, "teams": []})
+        res.stdout = json.dumps(all_teams_payload)
         return res
 
     with patch("subprocess.run", side_effect=fake_gcx_api):
         res1 = reconcile_data_directory(tmp_path, gcx_bin="gcx")
 
     assert not res1.has_errors
-    # 2 katalogi z L5A2 / l5a2 + 1 katalog z DevOps -> dokładnie 2 zapytania dzięki cache'owi!
-    assert len(called_paths) == 2
+    # 5 folderów z 4 różnymi kodami (L5A2, DevOps, L2B5, L2B5I) -> dokładnie 1 zbiorcze zapytanie do API!
+    assert called_paths == ["/api/teams/search?perpage=1000&page=1"]
 
     # Pliki `folder_owner.yaml` pozostają w 100% nietknięte
     assert (checkout_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: L5A2\n"
     assert (cloud_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: DevOps\n"
+    assert (division_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: L2B5\n"
+    assert (subteam_dir / "folder_owner.yaml").read_text(encoding="utf-8") == "owner: L2B5I\n"
 
     checkout_folder = yaml.safe_load((checkout_dir / "folder.yaml").read_text(encoding="utf-8"))
     billing_folder = yaml.safe_load((billing_dir / "folder.yaml").read_text(encoding="utf-8"))
     cloud_folder = yaml.safe_load((cloud_dir / "folder.yaml").read_text(encoding="utf-8"))
+    division_folder = yaml.safe_load((division_dir / "folder.yaml").read_text(encoding="utf-8"))
+    subteam_folder = yaml.safe_load((subteam_dir / "folder.yaml").read_text(encoding="utf-8"))
     root_apps_folder = yaml.safe_load(
         (tmp_path / "Applications" / "folder.yaml").read_text(encoding="utf-8")
     )
@@ -494,6 +496,8 @@ def test_folder_owner_yaml_resolves_code_and_exact_name_via_gcx_api_with_cache(
             "uid": "uid-devops-1",
         }
     ]
+    assert division_folder["metadata"]["ownerReferences"][0]["uid"] == "uid-l2b5-div"
+    assert subteam_folder["metadata"]["ownerReferences"][0]["uid"] == "uid-l2b5i-sub"
     assert "ownerReferences" not in root_apps_folder["metadata"]
 
     # Idempotentność w kolejnym przebiegu online
@@ -554,28 +558,29 @@ def test_folder_owner_yaml_validation_errors_and_empty_folder_cleanup(tmp_path: 
     (missing_team_dir / "folder_owner.yaml").write_text("owner: L9Z9\n", encoding="utf-8")
     (ambiguous_dir / "folder_owner.yaml").write_text("owner: DUP1\n", encoding="utf-8")
 
+    called_err_paths: list[str] = []
+
     def fake_gcx_api(cmd: list[str], *args, **kwargs):
+        called_err_paths.append(cmd[2])
         res = MagicMock()
         res.returncode = 0
         res.stderr = ""
-        if "query=DUP1" in cmd[2]:
-            res.stdout = json.dumps(
-                {
-                    "totalCount": 2,
-                    "teams": [
-                        {"uid": "u1", "name": "Alpha | DUP1"},
-                        {"uid": "u2", "name": "Beta | DUP1"},
-                    ],
-                }
-            )
-        else:
-            res.stdout = json.dumps({"totalCount": 0, "teams": []})
+        res.stdout = json.dumps(
+            {
+                "totalCount": 2,
+                "teams": [
+                    {"uid": "u1", "name": "Alpha | DUP1"},
+                    {"uid": "u2", "name": "Beta | DUP1"},
+                ],
+            }
+        )
         return res
 
     with patch("subprocess.run", side_effect=fake_gcx_api):
         res = reconcile_data_directory(errors_data, gcx_bin="gcx")
 
     assert res.has_errors
+    assert len(called_err_paths) == 1
     messages = [(i.severity, i.path.parent.name, i.message) for i in res.issues]
     assert any(
         sev == IssueSeverity.ERROR
@@ -659,3 +664,100 @@ def test_two_phase_atomic_reconcile_leaves_disk_untouched_on_error(tmp_path: Pat
     assert valid_raw.exists()
     assert not (valid_dir / "d-valid-dash.yaml").exists()
     assert not (valid_dir / "folder.yaml").exists()
+
+
+def test_folder_owner_team_directory_paginates_across_multiple_pages() -> None:
+    """Sprawdza automatyczną paginację katalogu zespołów (`/api/teams/search`), gdy liczba zespołów przekracza rozmiar strony."""
+    from grafana_normalizer.resources import TeamDirectoryCache, resolve_team_uid_via_gcx
+
+    pages_requested: list[str] = []
+
+    def fake_paginated_api(cmd: list[str], *args, **kwargs):
+        pages_requested.append(cmd[2])
+        res = MagicMock()
+        res.returncode = 0
+        res.stderr = ""
+        if "page=1" in cmd[2]:
+            res.stdout = json.dumps(
+                {
+                    "totalCount": 3,
+                    "teams": [
+                        {"uid": "uid-1", "name": "Team One | L2B5"},
+                        {"uid": "uid-2", "name": "Team Two | L2B5A"},
+                    ],
+                }
+            )
+        else:
+            res.stdout = json.dumps(
+                {
+                    "totalCount": 3,
+                    "teams": [
+                        {"uid": "uid-3", "name": "Team Three | L2B5I"},
+                    ],
+                }
+            )
+        return res
+
+    cache = TeamDirectoryCache()
+    with (
+        patch("grafana_normalizer.resources.folder.TEAM_SEARCH_PER_PAGE", 2),
+        patch("subprocess.run", side_effect=fake_paginated_api),
+    ):
+        uid_parent, err1 = resolve_team_uid_via_gcx("L2B5", "gcx", cache)
+        uid_child, err2 = resolve_team_uid_via_gcx("L2B5I", "gcx", cache)
+
+    assert err1 is None
+    assert err2 is None
+    assert uid_parent == "uid-1"
+    assert uid_child == "uid-3"
+    assert pages_requested == [
+        "/api/teams/search?perpage=2&page=1",
+        "/api/teams/search?perpage=2&page=2",
+    ]
+
+
+def test_folder_owner_team_directory_caches_api_errors_across_folders(tmp_path: Path) -> None:
+    """
+    Sprawdza odporność na błędy sieciowe/autoryzacji i uszkodzony JSON z `/api/teams/search`:
+    - Błąd z pierwszego wywołania `gcx api` jest zapamiętywany w `TeamDirectoryCache` (brak N ponownych wywołań),
+    - Zgłaszany jest czysty błąd walidacji i atomowy reconciler nie modyfikuje dysku.
+    """
+    for app_name, owner_code in (("AppA", "L2B5"), ("AppB", "L2B5I"), ("AppC", "L5A2")):
+        folder = tmp_path / "Applications" / app_name
+        folder.mkdir(parents=True)
+        (folder / "folder_owner.yaml").write_text(f"owner: {owner_code}\n", encoding="utf-8")
+        (folder / "dash.json").write_text(
+            json.dumps({"title": f"{app_name} Dash", "schemaVersion": 39, "panels": []}),
+            encoding="utf-8",
+        )
+
+    # 1. Błąd autoryzacji (exit code 1)
+    call_count = 0
+
+    def fake_auth_error(cmd: list[str], *args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        return MagicMock(returncode=1, stdout="", stderr="401 Unauthorized")
+
+    with patch("subprocess.run", side_effect=fake_auth_error):
+        res_auth = reconcile_data_directory(tmp_path, gcx_bin="gcx")
+
+    assert res_auth.has_errors
+    assert call_count == 1  # mimo 3 folderów z różnymi kodami: tylko 1 próba połączenia!
+    assert res_auth.written_files == []
+    assert any("401 Unauthorized" in i.message for i in res_auth.issues)
+
+    # 2. Uszkodzony nie-JSON z API
+    json_calls = 0
+
+    def fake_bad_json(cmd: list[str], *args, **kwargs):
+        nonlocal json_calls
+        json_calls += 1
+        return MagicMock(returncode=0, stdout="<html>502 Bad Gateway</html>", stderr="")
+
+    with patch("subprocess.run", side_effect=fake_bad_json):
+        res_json = reconcile_data_directory(tmp_path, gcx_bin="gcx")
+
+    assert res_json.has_errors
+    assert json_calls == 1
+    assert any("Unexpected non-JSON response" in i.message for i in res_json.issues)

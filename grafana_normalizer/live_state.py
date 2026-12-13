@@ -4,16 +4,12 @@ import copy
 import json
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from grafana_normalizer.paths import MANAGED_UID_PATTERN, is_managed_uid
-from grafana_normalizer.resources import (
-    DURATION_PART_RE,
-    REGISTRY,
-    extract_folder_owner_team_uid,
-)
+from grafana_normalizer.paths import is_managed_uid
+from grafana_normalizer.resources import REGISTRY
 
 
 @dataclass
@@ -25,7 +21,16 @@ class LiveGrafanaResource:
     title: str
     folder_uid: str | None
     spec: dict[str, Any]
+    metadata: dict[str, Any] = field(default_factory=dict)
     owner_team_uid: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.owner_team_uid and "owner_team_uid" not in self.metadata:
+            self.metadata["owner_team_uid"] = self.owner_team_uid
+        elif "owner_team_uid" in self.metadata and self.owner_team_uid is None:
+            val = self.metadata.get("owner_team_uid")
+            if isinstance(val, str):
+                self.owner_team_uid = val
 
 
 def canonicalize_spec(kind: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -37,6 +42,17 @@ def canonicalize_spec(kind: str, spec: dict[str, Any]) -> dict[str, Any]:
     if handler is not None:
         return handler.canonicalize_spec(spec)
     return copy.deepcopy(spec)
+
+
+def canonicalize_metadata(kind: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    """
+    Wyciąga istotne biznesowo pola `metadata` zasobu do wykrywania dryfu w trybie `--live`,
+    delegując logikę do odpowiedniego `ResourceHandler` z `REGISTRY` (np. `ownerReferences` dla `Folder`).
+    """
+    handler = REGISTRY.get_by_kind(kind)
+    if handler is not None:
+        return handler.canonicalize_metadata(metadata)
+    return {}
 
 
 def fetch_live_managed_resources(
@@ -134,18 +150,16 @@ def fetch_live_managed_resources(
                 title=title,
                 folder_uid=folder_uid,
                 spec=canonicalize_spec(kind, spec),
-                owner_team_uid=extract_folder_owner_team_uid(meta) if kind == "Folder" else None,
+                metadata=canonicalize_metadata(kind, meta),
             )
 
     return resources
 
 
 __all__ = [
-    "DURATION_PART_RE",
-    "MANAGED_UID_PATTERN",
     "LiveGrafanaResource",
+    "canonicalize_metadata",
     "canonicalize_spec",
-    "extract_folder_owner_team_uid",
     "fetch_live_managed_resources",
     "is_managed_uid",
 ]

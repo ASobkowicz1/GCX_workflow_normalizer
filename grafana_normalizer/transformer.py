@@ -21,8 +21,8 @@ def build_folder_manifest(
 ) -> dict[str, Any]:
     """
     Buduje kanoniczny manifest Folderu (folder.grafana.app/v1).
-    Dla folderów nadrzędnych (poziom 1) pomija adnotację `grafana.app/folder`, dzięki czemu trafiają do Root/General.
-    Dla podfolderów (poziomy 2..4) wskazuje UID rodzica w `metadata.annotations['grafana.app/folder']`.
+    Dla folderów głównych (L0) pomija adnotację `grafana.app/folder`, dzięki czemu trafiają do Root/General.
+    Dla podfolderów (L1..L4, głębokość 2..5) wskazuje UID rodzica w `metadata.annotations['grafana.app/folder']`.
     Jeśli podano `owner_team_uid`, dopisuje blok `metadata.ownerReferences` dla zespołu w Grafanie.
     """
     metadata: dict[str, Any] = {

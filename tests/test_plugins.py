@@ -508,8 +508,8 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     tmp_path: Path,
 ) -> None:
     """
-    Sprawdza dołączony szablon `_02_strip_alert_panel_links.py`:
-    - Domyślnie (z prefiksem `_`) nie jest uruchamiany i pozostawia `panelRef` / `__dashboardUid__`.
+    Sprawdza wbudowaną wtyczkę `02_strip_alert_panel_links.py`:
+    - W wersji z prefiksem `_` nie jest uruchamiana i pozostawia `panelRef` / `__dashboardUid__`.
     - Po aktywacji (`02_strip_alert_panel_links.py`) usuwa `spec.panelRef` oraz
       `__dashboardUid__` / `__panelId__`, czyszcząc puste `annotations` i zachowując pozostałe.
     """
@@ -556,8 +556,19 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
         encoding="utf-8",
     )
 
-    # 1. Domyślny katalog wtyczek: `_02_strip_alert_panel_links.py` musi zostać pominięty
-    res_default = reconcile_data_directory(data_dir)
+    src_candidates = (
+        DEFAULT_PLUGINS_DIR / "mutating" / "_02_strip_alert_panel_links.py",
+        DEFAULT_PLUGINS_DIR / "mutating" / "02_strip_alert_panel_links.py",
+    )
+    src_plugin = next((p for p in src_candidates if p.is_file()), None)
+    assert src_plugin is not None
+
+    # 1. Wersja z prefiksem `_` musi zostać pominięta (niezależnie od lokalnego stanu pliku w repo)
+    plugins_inactive = tmp_path / "plugins_inactive"
+    (plugins_inactive / "mutating").mkdir(parents=True)
+    shutil.copy2(src_plugin, plugins_inactive / "mutating" / "_02_strip_alert_panel_links.py")
+
+    res_default = reconcile_data_directory(data_dir, plugins_dir=plugins_inactive)
     assert not res_default.has_errors
 
     doc_a_before = yaml.safe_load((folder / "a-panel-linked-only.yaml").read_text(encoding="utf-8"))
@@ -573,8 +584,6 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     plugins_dir = tmp_path / "plugins"
     mutating_dir = plugins_dir / "mutating"
     mutating_dir.mkdir(parents=True)
-    src_plugin = DEFAULT_PLUGINS_DIR / "mutating" / "_02_strip_alert_panel_links.py"
-    assert src_plugin.is_file()
     shutil.copy2(src_plugin, mutating_dir / "02_strip_alert_panel_links.py")
 
     res_enabled = reconcile_data_directory(data_dir, plugins_dir=plugins_dir)

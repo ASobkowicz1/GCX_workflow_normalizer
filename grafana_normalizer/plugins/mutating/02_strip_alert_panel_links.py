@@ -1,8 +1,8 @@
 """
 Wtyczka mutująca usuwająca powiązania AlertRule z panelami dashboardów (panelRef oraz __dashboardUid__/__panelId__).
 
-Pliki zaczynające się od znaku `_` są automatycznie pomijane przez loader wtyczek.
-- Aby aktywować tę wtyczkę dla wszystkich stacków: zmień nazwę na `plugins/mutating/02_strip_alert_panel_links.py`.
+Wtyczka jest domyślnie aktywna dla wszystkich stacków.
+- Aby ją wyłączyć globalnie: ustaw `DISABLED = True` lub dodaj prefiks `_` w nazwie pliku.
 - Aby zawęzić ją do wybranych środowisk lub folderów, dopisz w nagłówku np.:
   `ENVS = ("prd",)` lub `EXCLUDE_FOLDERS = ("**/Sandbox",)`.
 """

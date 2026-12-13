@@ -8,6 +8,16 @@ from grafana_normalizer.models import FileKind, ParsedFile
 from grafana_normalizer.resources.base import ResourceHandler, ResourceScope
 
 
+def _is_builtin_v2_annotation(item: Any) -> bool:
+    """Sprawdza, czy element listy `spec.annotations` w Dashboard v2 to wbudowane `Annotations & Alerts`."""
+    if not isinstance(item, dict):
+        return False
+    raw_spec = item.get("spec")
+    if not isinstance(raw_spec, dict):
+        return False
+    return raw_spec.get("builtIn") in (1, True) or raw_spec.get("name") == "Annotations & Alerts"
+
+
 class DashboardHandler(ResourceHandler):
     """Obsługa dashboardów Grafany (eksporty v2/v1 k8s oraz klasyczny JSON z UI)."""
 
@@ -17,8 +27,6 @@ class DashboardHandler(ResourceHandler):
     uid_prefix = "d"
     scope = ResourceScope.FOLDER
     apply_priority = 30
-    canonical_file_kind = FileKind.CANONICAL_DASHBOARD
-    raw_file_kind = FileKind.RAW_UI_DASHBOARD
 
     def detect(
         self,
@@ -126,6 +134,8 @@ class DashboardHandler(ResourceHandler):
             cleaned.pop("tags", None)
         if cleaned.get("links") == []:
             cleaned.pop("links", None)
+        if cleaned.get("variables") == []:
+            cleaned.pop("variables", None)
 
         raw_templating = cleaned.get("templating")
         if isinstance(raw_templating, dict) and not raw_templating.get("list"):
@@ -151,6 +161,14 @@ class DashboardHandler(ResourceHandler):
                 else:
                     raw_annotations.pop("list", None)
             if not raw_annotations:
+                cleaned.pop("annotations", None)
+        elif isinstance(raw_annotations, list):
+            custom_v2_annotations = [
+                item for item in raw_annotations if not _is_builtin_v2_annotation(item)
+            ]
+            if custom_v2_annotations:
+                cleaned["annotations"] = custom_v2_annotations
+            else:
                 cleaned.pop("annotations", None)
 
         return cleaned

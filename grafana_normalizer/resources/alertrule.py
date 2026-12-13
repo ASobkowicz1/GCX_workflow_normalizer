@@ -27,8 +27,6 @@ class AlertRuleHandler(ResourceHandler):
     scope = ResourceScope.FOLDER
     apply_priority = 30
     supports_server_dry_run = False
-    canonical_file_kind = FileKind.CANONICAL_ALERTRULE
-    raw_file_kind = FileKind.RAW_UI_ALERTRULE
 
     def detect(
         self,

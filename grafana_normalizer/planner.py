@@ -4,10 +4,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from grafana_normalizer.config import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_OPERATIONS_DIR,
+    MAX_GRAFANA_FOLDER_DEPTH,
+)
 from grafana_normalizer.live_state import (
     LiveGrafanaResource,
+    canonicalize_metadata,
     canonicalize_spec,
-    extract_folder_owner_team_uid,
 )
 from grafana_normalizer.models import (
     ExecutionPlan,
@@ -17,7 +22,6 @@ from grafana_normalizer.models import (
 )
 from grafana_normalizer.parser import detect_and_parse, load_yaml
 from grafana_normalizer.paths import get_canonical_folder_path, get_folder_depth, is_managed_uid
-from grafana_normalizer.reconciler import DEFAULT_OPERATIONS_DIR, MAX_GRAFANA_FOLDER_DEPTH
 from grafana_normalizer.resources import REGISTRY, ResourceScope, has_server_metadata
 
 # Stały identyfikator pustego drzewa w Git (używany gdy github.event.before to 40 zer lub brak rodzica)
@@ -81,8 +85,8 @@ def _extract_resource_metadata(data: dict[str, Any], fallback_path: Path) -> tup
 
 def _extract_local_resource(
     data: dict[str, Any], fallback_path: Path
-) -> tuple[str, str, str, str | None, str | None, dict[str, Any]]:
-    """Wyciąga (kind, name, title, folder_uid, owner_team_uid, canonical_spec) z kanonicznego pliku YAML."""
+) -> tuple[str, str, str, str | None, dict[str, Any], dict[str, Any]]:
+    """Wyciąga (kind, name, title, folder_uid, canonical_metadata, canonical_spec) z kanonicznego pliku YAML."""
     kind = str(data.get("kind", "Unknown"))
     raw_meta = data.get("metadata")
     meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
@@ -90,11 +94,17 @@ def _extract_local_resource(
     raw_annotations = meta.get("annotations")
     annotations: dict[str, Any] = raw_annotations if isinstance(raw_annotations, dict) else {}
     folder_uid = annotations.get("grafana.app/folder")
-    owner_team_uid = extract_folder_owner_team_uid(meta) if kind == "Folder" else None
     raw_spec = data.get("spec")
     spec: dict[str, Any] = raw_spec if isinstance(raw_spec, dict) else {}
     title = str(spec.get("title", fallback_path.stem))
-    return kind, name, title, folder_uid, owner_team_uid, canonicalize_spec(kind, spec)
+    return (
+        kind,
+        name,
+        title,
+        folder_uid,
+        canonicalize_metadata(kind, meta),
+        canonicalize_spec(kind, spec),
+    )
 
 
 def _classify_resource_location(
@@ -180,7 +190,7 @@ def _collect_resources_from_root(
 
 def build_delta_plan(
     repo_root: Path,
-    data_subdir: str = "data",
+    data_subdir: str = DEFAULT_DATA_DIR,
     base_ref: str = "HEAD",
     target_ref: str | None = None,
     issues: list[ValidationIssue] | None = None,
@@ -417,7 +427,7 @@ def build_live_state_plan(
             if handler is None or handler.scope != expected_scope:
                 continue
 
-            kind, name, title, folder_uid, owner_team_uid, local_spec = _extract_local_resource(
+            kind, name, title, folder_uid, local_meta, local_spec = _extract_local_resource(
                 parsed.data, abs_path
             )
             key = (kind, name)
@@ -445,7 +455,7 @@ def build_live_state_plan(
                 )
             elif (
                 live_res.folder_uid != folder_uid
-                or live_res.owner_team_uid != owner_team_uid
+                or live_res.metadata != local_meta
                 or live_res.spec != local_spec
             ):
                 plan.items.append(
@@ -461,7 +471,7 @@ def build_live_state_plan(
                 )
 
     for key, live_res in sorted(live_resources.items()):
-        if key in desired_keys:
+        if key in desired_keys or not is_managed_uid(live_res.name):
             continue
 
         handler = REGISTRY.get_by_kind(live_res.kind)
@@ -566,9 +576,9 @@ def build_gcx_delta_commands(
     - W trybie `dry_run=True` (plan): `gcx resources validate`.
     - W trybie `dry_run=False` (deploy):
       1. Pre-flight `validate` wszystkich wypychanych plików.
-      2. Skonsolidowany `push` (Folder L1..L4 -> zasoby o niższym priorytecie -> Dashboard/AlertRule/RecordingRule).
+      2. Skonsolidowany `push` (Folder L0..L4 -> zasoby o niższym priorytecie -> Dashboard/AlertRule/RecordingRule).
       3. `delete` zasobów nie-folderowych w odwrotnej kolejności priorytetów.
-      4. `delete` usuniętych Folderów od najgłębszego do najpłytszego (L4 -> L1).
+      4. `delete` usuniętych Folderów od najgłębszego do najpłytszego (L4 -> L0).
     """
     commands: list[list[str]] = []
 

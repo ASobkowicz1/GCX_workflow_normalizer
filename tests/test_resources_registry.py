@@ -308,12 +308,14 @@ def test_custom_global_and_folder_resources_end_to_end_without_core_changes(tmp_
             base_ref="HEAD",
         )
         cmds_destroy = build_gcx_delta_commands(plan_destroy, gcx_bin="./gcx", dry_run=False)
-        # Kolejność delete: AlertRule(30) -> Variable(20) -> ContactPoint(15) -> Folder L2 -> Folder L1
+        # Kolejność delete: AlertRule(30) -> Variable(20) -> ContactPoint(15) -> Folder L2 (Checkout) -> Folder L1 (Applications)
+        expected_l2_uid = generate_uid("f", "Applications/Checkout")
+        expected_l1_uid = generate_uid("f", "Applications")
         assert cmds_destroy[0][3].startswith("alertrules/a-")
         assert cmds_destroy[1][3].startswith("variables/v-")
         assert cmds_destroy[2][3] == f"contactpoints/{expected_cp_uid}"
-        assert cmds_destroy[3][3].startswith("folders/f-")
-        assert cmds_destroy[4][3].startswith("folders/f-")
+        assert cmds_destroy[3] == ["./gcx", "resources", "delete", f"folders/{expected_l2_uid}", "-y"]
+        assert cmds_destroy[4] == ["./gcx", "resources", "delete", f"folders/{expected_l1_uid}", "-y"]
 
         # 4. Tryb `--live`: odtwarzamy ContactPoint w repo i sprawdzamy wykrywanie driftu
         cp_dir.mkdir(parents=True, exist_ok=True)
@@ -421,5 +423,43 @@ def test_scope_boundaries_reject_misplaced_global_and_folder_resources(tmp_path:
         assert any("Folder-scoped resource 'Dashboard' belongs in 'grafana/'" in i.message for i in res_ops.issues)
         assert any("must be placed in 'operations/contactpoints/'" in i.message for i in res_ops.issues)
         assert any("Nested subdirectory" in i.message for i in res_ops.issues)
+    finally:
+        REGISTRY.unregister("ContactPoint")
+
+
+def test_two_phase_atomic_reconcile_operations_leaves_disk_untouched_on_error(tmp_path: Path) -> None:
+    """
+    Sprawdza dwufazowy atomowy zapis w `reconcile_operations_directory`:
+    Gdy jeden plik w `operations/` ma błąd walidacji (np. uszkodzony JSON), poprawny plik
+    globalnego zasobu nie może zostać częściowo zapisany ani skasowany z dysku.
+    """
+    REGISTRY.register(_DummyContactPointHandler())
+    try:
+        ops_dir = tmp_path / "operations"
+        cp_dir = ops_dir / "contactpoints"
+        cp_dir.mkdir(parents=True)
+
+        valid_raw = cp_dir / "raw-valid.json"
+        valid_raw.write_text(
+            json.dumps(
+                {
+                    "apiVersion": "notifications.alerting.grafana.app/v1beta1",
+                    "kind": "ContactPoint",
+                    "metadata": {"name": "raw-cp"},
+                    "spec": {"title": "PagerDuty Primary", "type": "pagerduty"},
+                }
+            ),
+            encoding="utf-8",
+        )
+        broken_raw = cp_dir / "broken.json"
+        broken_raw.write_text("{corrupted json", encoding="utf-8")
+
+        res = reconcile_operations_directory(ops_dir)
+        assert res.has_errors
+        assert res.written_files == []
+        assert res.deleted_raw_files == []
+        assert valid_raw.exists()
+        assert broken_raw.exists()
+        assert not (cp_dir / "cp-pagerduty-primary.yaml").exists()
     finally:
         REGISTRY.unregister("ContactPoint")

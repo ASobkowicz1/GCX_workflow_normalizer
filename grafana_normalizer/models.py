@@ -7,7 +7,7 @@ from typing import Any
 
 
 class FileKind(StrEnum):
-    """Kategoria rozpoznanego pliku w katalogu data/."""
+    """Kategoria rozpoznanego pliku w katalogach zasobów (`grafana/` lub `operations/`)."""
 
     CANONICAL_FOLDER = "canonical_folder"
     CANONICAL_DASHBOARD = "canonical_dashboard"
@@ -67,7 +67,7 @@ class ValidationIssue:
 
 @dataclass
 class PlanItem:
-    """Pojedynczy element planu zmian wyliczony na podstawie git diff."""
+    """Pojedynczy element planu zmian wyliczony na podstawie porównania (git diff, `--skip-diff` lub `--live`)."""
 
     action: PlanActionType
     kind: str  # "Folder", "Dashboard", "AlertRule", "RecordingRule"

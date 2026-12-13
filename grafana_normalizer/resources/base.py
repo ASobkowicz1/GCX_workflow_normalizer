@@ -59,19 +59,6 @@ def has_server_metadata(data: dict[str, Any]) -> bool:
     return any(key in metadata for key in SERVER_METADATA_KEYS) or "status" in data
 
 
-def extract_folder_owner_team_uid(metadata: dict[str, Any]) -> str | None:
-    """Wyciąga UID zespołu-właściciela folderu z `metadata.ownerReferences` (jeśli ustawiono)."""
-    raw_refs = metadata.get("ownerReferences")
-    if not isinstance(raw_refs, list):
-        return None
-    for ref in raw_refs:
-        if isinstance(ref, dict) and ref.get("kind") == "Team":
-            uid = ref.get("uid") or ref.get("name")
-            if isinstance(uid, str) and uid.strip():
-                return uid.strip()
-    return None
-
-
 def normalize_duration(val: Any) -> str:
     """
     Normalizuje czas trwania (np. '1m', '1m0s', '60s', '10m0s', '600s', '0s', 600) do kanonicznej liczby sekund,
@@ -277,8 +264,6 @@ class ResourceHandler(ABC):
     scope: ResourceScope = ResourceScope.FOLDER
     apply_priority: int = 30
     supports_server_dry_run: bool = True
-    canonical_file_kind: FileKind = FileKind.CANONICAL_RESOURCE
-    raw_file_kind: FileKind = FileKind.RAW_RESOURCE
     operations_subdir: str = ""
 
     @property
@@ -367,6 +352,10 @@ class ResourceHandler(ABC):
             cleaned.pop(field_name, None)
         return cleaned
 
+    def canonicalize_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:
+        """Wyciąga istotne biznesowo pola `metadata` zasobu do wykrywania dryfu w `--live` (domyślnie puste)."""
+        return {}
+
 
 class ResourceRegistry:
     """Centralny rejestr obsługiwanych typów zasobów Grafany."""
@@ -405,13 +394,6 @@ class ResourceRegistry:
     def get_by_kind(self, kind: str) -> ResourceHandler | None:
         """Zwraca handler dla zadanego `kind` (np. 'Dashboard', 'AlertRule') lub `None`."""
         return self._handlers.get(kind)
-
-    def get_global_by_subdir(self, subdir: str) -> ResourceHandler | None:
-        """Zwraca handler zasobu globalnego odpowiadający podkatalogowi w `operations/<subdir>/`."""
-        for handler in self._handlers.values():
-            if handler.scope == ResourceScope.GLOBAL and handler.effective_operations_subdir == subdir:
-                return handler
-        return None
 
     def is_managed_uid(self, name: str) -> bool:
         """Sprawdza, czy UID pasuje do któregokolwiek zarejestrowanego prefiksu deterministycznego."""

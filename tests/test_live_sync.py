@@ -271,6 +271,20 @@ def test_live_sync_plan_destroy_only_for_managed_uids(tmp_path: Path) -> None:
             folder_uid=None,
             spec={"title": "Old Managed Dash"},
         ),
+        ("Dashboard", "manual-dashboard-uid"): LiveGrafanaResource(
+            kind="Dashboard",
+            name="manual-dashboard-uid",
+            title="Manual UI Dash",
+            folder_uid=None,
+            spec={"title": "Manual UI Dash"},
+        ),
+        ("Folder", "manual-folder-uid"): LiveGrafanaResource(
+            kind="Folder",
+            name="manual-folder-uid",
+            title="Manual UI Folder",
+            folder_uid=None,
+            spec={"title": "Manual UI Folder"},
+        ),
     }
 
     plan = build_live_state_plan(repo_root=repo, live_resources=live_resources, data_subdir="grafana")
@@ -278,6 +292,8 @@ def test_live_sync_plan_destroy_only_for_managed_uids(tmp_path: Path) -> None:
     assert len(plan.to_destroy) == 1
     assert plan.to_destroy[0].name == managed_orphan_uid
     assert plan.to_destroy[0].action == PlanActionType.DESTROY
+    assert all(item.name != "manual-dashboard-uid" for item in plan.items)
+    assert all(item.name != "manual-folder-uid" for item in plan.items)
 
     cmds = build_gcx_delta_commands(plan, gcx_bin="./gcx", dry_run=False)
     assert len(cmds) == 1
@@ -374,7 +390,7 @@ def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
 
 def test_live_sync_folder_owner_yaml_and_drift_detection(tmp_path: Path) -> None:
     """
-    Sprawdza obsługę `folder_owner.yaml` oraz wykrywanie driftu `metadata.ownerReferences` w `grafana-live-sync`:
+    Sprawdza obsługę `folder_owner.yaml` oraz wykrywanie driftu `metadata.ownerReferences` w trybie `--live`:
     - `reconcile_data_directory` rozwiązuje `owner: L5A2` przez `gcx api` do `folder.yaml`.
     - `fetch_live_managed_resources` odczytuje `owner_team_uid` z żywego folderu.
     - Różnica właściciela między repozytorium a Grafaną planuje `~ UPDATE Folder`, a zgodność daje 0 zmian.
@@ -510,6 +526,131 @@ def test_canonicalize_spec_dashboard_ignores_server_defaults_and_detects_real_dr
         "Dashboard", spec_from_grafana
     )
 
-    # Realny drift (np. wyłączona edycja albo dodany tag) musi zostać wykryty
+    # Realny drift v1 (np. wyłączona edycja) musi zostać wykryty
     drifted = {**spec_from_grafana, "editable": False}
     assert canonicalize_spec("Dashboard", spec_git) != canonicalize_spec("Dashboard", drifted)
+
+    # Dashboard v2: `annotations` to lista obiektów AnnotationQuery, a zmienne to `variables: []`
+    spec_v2_git = {
+        "title": "Active users",
+        "elements": {"panel-1": {"kind": "Panel", "spec": {"title": "Users"}}},
+    }
+    spec_v2_from_grafana = {
+        "title": "Active users",
+        "editable": True,
+        "liveNow": False,
+        "preload": False,
+        "links": [],
+        "tags": [],
+        "variables": [],
+        "annotations": [
+            {
+                "kind": "AnnotationQuery",
+                "spec": {
+                    "builtIn": True,
+                    "enable": True,
+                    "hide": True,
+                    "name": "Annotations & Alerts",
+                },
+            }
+        ],
+        "elements": {"panel-1": {"kind": "Panel", "spec": {"title": "Users"}}},
+    }
+    assert canonicalize_spec("Dashboard", spec_v2_git) == canonicalize_spec(
+        "Dashboard", spec_v2_from_grafana
+    )
+
+    # Własna adnotacja v2 nie może zostać usunięta i musi wyzwolić drift
+    spec_v2_custom_ann = {
+        **spec_v2_from_grafana,
+        "annotations": [
+            *spec_v2_from_grafana["annotations"],
+            {"kind": "AnnotationQuery", "spec": {"builtIn": False, "name": "Deployments"}},
+        ],
+    }
+    assert canonicalize_spec("Dashboard", spec_v2_git) != canonicalize_spec(
+        "Dashboard", spec_v2_custom_ann
+    )
+
+
+def test_cli_deploy_live_mode_repairs_drift_and_deletes_managed_orphan(tmp_path: Path) -> None:
+    """Sprawdza pełne przejście CLI `grafana_normalizer deploy --live`: pull -> plan -> validate -> push -> delete."""
+    repo = _create_sample_local_repo(tmp_path / "repo")
+    folder_doc = yaml.safe_load((repo / "grafana" / "PRD" / "folder.yaml").read_text(encoding="utf-8"))
+    dash_doc = yaml.safe_load(
+        (repo / "grafana" / "PRD" / "d-production-overview.yaml").read_text(encoding="utf-8")
+    )
+    orphan_uid = "d-99999999999999999999"
+    drifted_dash = {
+        **dash_doc,
+        "spec": {**dash_doc["spec"], "panels": [{"id": 99, "title": "Manual Drift"}]},
+    }
+
+    executed_cmds: list[list[str]] = []
+
+    def fake_gcx(cmd: list[str], *args, **kwargs):
+        executed_cmds.append(cmd)
+        res = MagicMock(returncode=0, stdout="✔ ok", stderr="")
+        if len(cmd) >= 3 and cmd[1] == "resources" and cmd[2] == "pull":
+            tmp_dir = Path(cmd[cmd.index("-p") + 1])
+            (tmp_dir / "folder.json").write_text(json.dumps(folder_doc), encoding="utf-8")
+            (tmp_dir / "dash.json").write_text(json.dumps(drifted_dash), encoding="utf-8")
+            (tmp_dir / "orphan.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "Dashboard",
+                        "metadata": {"name": orphan_uid},
+                        "spec": {"title": "Orphan Dash"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (tmp_dir / "manual.json").write_text(
+                json.dumps(
+                    {
+                        "kind": "Dashboard",
+                        "metadata": {"name": "manual-ui-dash"},
+                        "spec": {"title": "Manual Dash"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+        return res
+
+    summary_file = tmp_path / "live_deploy.md"
+    with patch("subprocess.run", side_effect=fake_gcx):
+        rc = cli_main(
+            [
+                "deploy",
+                "--live",
+                "--repo-root",
+                str(repo),
+                "--data-dir",
+                "grafana",
+                "--gcx-bin",
+                "gcx",
+                "--summary-file",
+                str(summary_file),
+            ]
+        )
+
+    assert rc == 0
+    assert executed_cmds[0][:3] == ["gcx", "resources", "pull"]
+    assert executed_cmds[1] == [
+        "gcx",
+        "resources",
+        "validate",
+        "-p",
+        "grafana/PRD/d-production-overview.yaml",
+    ]
+    assert executed_cmds[2] == [
+        "gcx",
+        "resources",
+        "push",
+        "-p",
+        "grafana/PRD/d-production-overview.yaml",
+    ]
+    assert executed_cmds[3] == ["gcx", "resources", "delete", f"dashboards/{orphan_uid}", "-y"]
+    summary_text = summary_file.read_text(encoding="utf-8")
+    assert "Apply: 0 to add, 1 to change, 1 to destroy." in summary_text
+    assert "manual-ui-dash" not in summary_text

@@ -24,9 +24,6 @@ Produkcyjny, zunifikowany silnik GitOps w Pythonie (`grafana_normalizer`) do zar
 ## 📂 Struktura katalogów
 
 ```text
-├── .github/
-│   └── workflows/
-│       └── grafana-observability.yml   # Przykładowy pipeline GitHub Actions
 ├── grafana/                            # Zasoby folderowe Grafany (1 katalog = 1 Folder w UI)
 │   ├── Applications/
 │   │   ├── folder.yaml
@@ -53,13 +50,13 @@ Produkcyjny, zunifikowany silnik GitOps w Pythonie (`grafana_normalizer`) do zar
 │   ├── models.py                       # Dataklasy i wyliczenia (`StrEnum`)
 │   ├── resources/                      # Modułowy rejestr handlerów zasobów (`ResourceHandler`, `REGISTRY`)
 │   │   ├── base.py                     # Kontrakt `ResourceHandler`, `ResourceScope` (FOLDER/GLOBAL), `ResourceRegistry`
-│   │   ├── folder.py                   # Handler `Folder`
+│   │   ├── folder.py                   # Handler `Folder` + sidecar `folder_owner.yaml` i zbiorczy cache zespołów API Grafany
 │   │   ├── dashboard.py                # Handler `Dashboard`
 │   │   ├── alertrule.py                # Handler `AlertRule`
 │   │   └── recordingrule.py            # Handler `RecordingRule`
 │   └── plugins/                        # Wtyczki CI (`mutating/` -> `validating/`) z deklaratywnymi nagłówkami
 │       ├── loader.py                   # Loader, deklaratywne filtry (`KINDS`, `ENVS`, `EXCLUDE_FOLDERS`, `SEVERITY`) i inspekcja CLI
-│       ├── mutating/                   # 01_dashboard_folder_tags.py, _02_strip_alert_panel_links.py
+│       ├── mutating/                   # 01_dashboard_folder_tags.py, 02_strip_alert_panel_links.py
 │       └── validating/                 # _example_alertrule_quality.py
 ├── tests/                              # Zestaw testów jednostkowych i integracyjnych (`pytest`)
 └── pyproject.toml                      # Konfiguracja projektu, zależności oraz narzędzi (`pytest`, `ruff`, `pyright`)
@@ -190,7 +187,7 @@ Gdy Grafana Cloud podbije którąś wersję API (np. `iam.grafana.app` lub `rule
 `grafana_normalizer` ładuje aktywne pliki `*.py` alfabetycznie z dwóch płaskich katalogów (pliki zaczynające się od `_` lub `.` są pomijane jako szablony):
 1. **`plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji dla zasobów `Dashboard`, `AlertRule`, `RecordingRule`, `Folder` oraz zasobów globalnych z `operations/` (przed zapisem na dysk).
    - Domyślna [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu (`Applications/<App>` $\rightarrow$ `app`, `<slug>`; `Infrastructure/<Cloud>` $\rightarrow$ `infra`, `<slug>`, z opcjonalnym prefiksem `<env>`).
-   - Nieaktywny szablon [`_02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/_02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania z panelami dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`).
+   - Domyślna [`02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania z panelami dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`).
 2. **`plugins/validating/*.py`** — uruchamiane w trybie `plan` (oraz `plan --live`) **wyłącznie dla zasobów dodanych lub zmodyfikowanych (`CREATE` / `UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu nietkniętych starych plików.
 
 ### Deklaratywny nagłówek na górze wtyczki (wszystkie pola opcjonalne)
@@ -234,7 +231,7 @@ owner: L5A2
 ```
 
 - Pole `owner` jest jedynym dozwolonym kluczem i jest walidowane — musi być niepustym tekstem o **maksymalnej długości 6 znaków** (`MAX_FOLDER_OWNER_LENGTH` w [`config.py`](grafana_normalizer/config.py), np. kod organizacyjny `L5A2` lub krótka nazwa zespołu `DevOps`).
-- W trybie `plan` (gdy nie podano `--skip-gcx`) oraz `--live` normalizer odpytuje API docelowego stacka przez `gcx api /api/teams/search` (z cache'em w pamięci), dopasowuje zespół po kodzie organizacyjnym po znaku `|` (np. `Cloud Operations Team | L5A2`) lub po pełnej nazwie zespołu i wpisuje właściwy dla danego stacka blok `metadata.ownerReferences` do `folder.yaml` (wersją API IAM zarządza stała `CANONICAL_IAM_API_VERSION` w [`grafana_normalizer/config.py`](grafana_normalizer/config.py)).
+- W trybie `plan` (gdy nie podano `--skip-gcx`) oraz `--live` handler [`resources/folder.py`](grafana_normalizer/resources/folder.py) pobiera listę zespołów z API docelowego stacka **jednorazowo na cały przebieg** (`gcx api /api/teams/search?perpage=1000&page=1`, z automatyczną paginacją powyżej 1000 zespołów), dopasowuje dokładnie kod po znaku `|` (bez kolizji prefiksów typu `L2B5` vs `L2B5I`) lub pełną nazwę zespołu i wpisuje `metadata.ownerReferences` do `folder.yaml` (wersją API IAM zarządza stała `CANONICAL_IAM_API_VERSION` w [`grafana_normalizer/config.py`](grafana_normalizer/config.py)).
 - Jeśli zespół nie istnieje, wartość przekracza 6 znaków lub pasuje więcej niż jeden zespół, PR zostanie zablokowany czytelnym błędem walidacji.
 - W trybie offline (`--skip-gcx`) walidowana jest składnia `folder_owner.yaml`, a dotychczasowe `ownerReferences` w `folder.yaml` jest zachowywane. Usunięcie `folder_owner.yaml` z katalogu usuwa `ownerReferences` z `folder.yaml` i odpina właściciela przy kolejnym wdrożeniu, a usunięcie wszystkich zasobów z katalogu sprząta pusty folder wraz z `folder.yaml` i `folder_owner.yaml`.
 

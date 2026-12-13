@@ -1,10 +1,13 @@
 """Zestaw testów sprawdzających edge-case'y oraz nietypowe akcje użytkownika w głównym silniku GitOps (grafana_normalizer)."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 
 from grafana_normalizer.cli import (
@@ -13,11 +16,13 @@ from grafana_normalizer.cli import (
     _filter_gcx_output,
     _format_command_header,
 )
-from grafana_normalizer.models import FileKind, IssueSeverity, PlanActionType
+from grafana_normalizer.cli import main as cli_main
+from grafana_normalizer.models import FileKind, IssueSeverity, ParsedFile, PlanActionType
 from grafana_normalizer.parser import detect_and_parse
 from grafana_normalizer.paths import slugify_filename
 from grafana_normalizer.planner import build_delta_plan, build_gcx_delta_commands
 from grafana_normalizer.reconciler import reconcile_data_directory
+from grafana_normalizer.resources import REGISTRY, ResourceHandler, ResourceScope
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -55,6 +60,9 @@ def test_user_renames_or_moves_folder(tmp_path: Path) -> None:
     assert old_dash_yaml.exists()
     old_dash_content = yaml.safe_load(old_dash_yaml.read_text(encoding="utf-8"))
     old_dash_uid = old_dash_content["metadata"]["name"]
+    old_folder_uid = yaml.safe_load((old_app_dir / "folder.yaml").read_text(encoding="utf-8"))[
+        "metadata"
+    ]["name"]
 
     # KROK 2: Użytkownik zmienia nazwę folderu na NewApp
     new_app_dir = data_dir / "PRD" / "NewApp"
@@ -100,13 +108,13 @@ def test_user_renames_or_moves_folder(tmp_path: Path) -> None:
         "data/PRD/NewApp/d-app-metrics.yaml",
     ]
     assert cmds[2] == ["./gcx", "resources", "delete", f"dashboards/{old_dash_uid}", "-y"]
-    assert cmds[3] == ["./gcx", "resources", "delete", "folders/f-", "-y"] or "folders/" in cmds[3][3]
+    assert cmds[3] == ["./gcx", "resources", "delete", f"folders/{old_folder_uid}", "-y"]
 
 
 def test_user_deletes_entire_nested_folder_tree(tmp_path: Path) -> None:
     """
     Użytkownik kasuje całe drzewo folderów (L1/L2/L3) z wieloma dashboardami.
-    Weryfikujemy odwróconą kolejność kasowania (L3 -> L2 -> L1) w komendach GCX delete.
+    Weryfikujemy dokładną kolejność kasowania: najpierw dashboardy, potem foldery L3 -> L2 -> L1.
     """
     repo = tmp_path / "repo"
     data_dir = repo / "data"
@@ -129,21 +137,40 @@ def test_user_deletes_entire_nested_folder_tree(tmp_path: Path) -> None:
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "Initial 3-level tree")
 
-    # Użytkownik kasuje cały podkatalog Payments
-    import shutil
+    l1_uid = yaml.safe_load((data_dir / "PRD" / "folder.yaml").read_text(encoding="utf-8"))[
+        "metadata"
+    ]["name"]
+    l2_uid = yaml.safe_load(
+        (data_dir / "PRD" / "Services" / "folder.yaml").read_text(encoding="utf-8")
+    )["metadata"]["name"]
+    l3_uid = yaml.safe_load((sub_app_dir / "folder.yaml").read_text(encoding="utf-8"))["metadata"][
+        "name"
+    ]
+    pay_uid = yaml.safe_load(
+        (sub_app_dir / "d-payments-dashboard.yaml").read_text(encoding="utf-8")
+    )["metadata"]["name"]
+    srv_uid = yaml.safe_load(
+        (data_dir / "PRD" / "Services" / "d-services-overview.yaml").read_text(encoding="utf-8")
+    )["metadata"]["name"]
 
-    shutil.rmtree(sub_app_dir)
+    # Użytkownik kasuje całe 3-poziomowe drzewo PRD/Services/Payments
+    shutil.rmtree(data_dir / "PRD")
     reconcile_data_directory(data_dir)
 
     plan = build_delta_plan(repo, data_subdir="data", base_ref="HEAD")
     assert len(plan.to_add) == 0
     assert len(plan.to_change) == 0
-    assert len(plan.to_destroy) == 2  # Dashboard Payments + Folder Payments (L3)
+    assert len(plan.to_destroy) == 5  # 2 dashboardy + 3 foldery (L3, L2, L1)
 
     cmds = build_gcx_delta_commands(plan, gcx_bin="./gcx")
-    # Kasowanie zasobu przed skasowaniem folderu
-    assert any("dashboards/" in cmd[3] for cmd in cmds if "delete" in cmd)
-    assert any("folders/" in cmd[3] for cmd in cmds if "delete" in cmd)
+    # Dokładna kolejność: 0) oba dashboardy, 1) folder L3, 2) folder L2, 3) folder L1
+    assert len(cmds) == 4
+    assert cmds[0][:3] == ["./gcx", "resources", "delete"]
+    assert set(cmds[0][3:-1]) == {f"dashboards/{pay_uid}", f"dashboards/{srv_uid}"}
+    assert cmds[0][-1] == "-y"
+    assert cmds[1] == ["./gcx", "resources", "delete", f"folders/{l3_uid}", "-y"]
+    assert cmds[2] == ["./gcx", "resources", "delete", f"folders/{l2_uid}", "-y"]
+    assert cmds[3] == ["./gcx", "resources", "delete", f"folders/{l1_uid}", "-y"]
 
 
 def test_user_adds_multirule_alert_export_splits_into_separate_canonical_files(tmp_path: Path) -> None:
@@ -152,7 +179,7 @@ def test_user_adds_multirule_alert_export_splits_into_separate_canonical_files(t
     Weryfikujemy:
     1. Rozbicie na niezależne pliki `a-*.yaml`.
     2. Usunięcie oryginalnego surowego pliku.
-    3. Poprawną strukturę manifestu rules.alerting.grafana.app/v0alpha1 dla każdego z alertów.
+    3. Poprawną strukturę manifestu rules.alerting.grafana.app/v1beta1 dla każdego z alertów.
     """
     folder = tmp_path / "PRD" / "Alerts"
     folder.mkdir(parents=True)
@@ -864,13 +891,98 @@ def test_deleted_unmanaged_raw_manifest_is_not_scheduled_for_destroy(tmp_path: P
     assert len(plan.to_destroy) == 0
 
 
-def test_batch_push_diagnostics_uses_readonly_validate_for_dashboards_and_folders(capsys) -> None:
+def test_batch_push_diagnostics_uses_readonly_validate_for_dashboards_and_folders(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     """
-    Sprawdza, że podczas diagnostyki nieudanego zbiorczego `push`:
-    - `folder.yaml` oraz `d-*.yaml` (wspierające server-side dry-run) są badane bezinwazyjnie przez `validate`
-      (nigdy nie są ponownie wypychane przez `push`, więc nie podbijają `version` w Grafanie),
-    - `a-*.yaml` (AlertRule bez server-side dry-run) jest badane przez `push`, aby wydobyć realny błąd API.
+    Sprawdza realną ścieżkę `_supports_server_dry_run` przez `detect_and_parse` + `REGISTRY` na prawdziwych plikach:
+    - `folder.yaml` oraz `d-*.yaml` (`supports_server_dry_run = True`) są badane bezinwazyjnie przez `validate`,
+    - `a-*.yaml` (`AlertRule`, `supports_server_dry_run = False`) oraz niestandardowy zasób `x-*.yaml`
+      (bez prefiksu `a-`/`r-`, z `supports_server_dry_run = False` w `REGISTRY`) są badane przez `push`.
     """
+
+    class _NoDryRunCustomHandler(ResourceHandler):
+        kind = "NoDryRunPolicy"
+        api_group = "custom.grafana.app"
+        gcx_plural = "nodryrunpolicies"
+        uid_prefix = "x"
+        scope = ResourceScope.FOLDER
+        supports_server_dry_run = False
+
+        def detect(
+            self,
+            file_path: Path,
+            data: dict[str, Any],
+            file_ext: str,
+            has_server_fields: bool,
+        ) -> ParsedFile | None:
+            if data.get("kind") == self.kind:
+                return ParsedFile(
+                    path=file_path,
+                    kind=FileKind.CANONICAL_RESOURCE,
+                    data=data,
+                    title=str(data.get("spec", {}).get("title", "policy")),
+                    resource_kind=self.kind,
+                    is_raw=False,
+                )
+            return None
+
+        def normalize(
+            self,
+            parsed: ParsedFile,
+            resource_uid: str,
+            folder_uid: str | None = None,
+        ) -> dict[str, Any]:
+            return parsed.data or {}
+
+    prd_dir = tmp_path / "data" / "PRD"
+    prd_dir.mkdir(parents=True)
+    (prd_dir / "folder.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "folder.grafana.app/v1",
+                "kind": "Folder",
+                "metadata": {"name": "f-11111111111111111111"},
+                "spec": {"title": "PRD"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (prd_dir / "d-good-dash.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "dashboard.grafana.app/v2",
+                "kind": "Dashboard",
+                "metadata": {"name": "d-11111111111111111111"},
+                "spec": {"title": "Good Dash"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (prd_dir / "a-bad-alert.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "rules.alerting.grafana.app/v1beta1",
+                "kind": "AlertRule",
+                "metadata": {"name": "a-11111111111111111111"},
+                "spec": {"title": "Bad Alert"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (prd_dir / "x-custom-policy.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "apiVersion": "custom.grafana.app/v1",
+                "kind": "NoDryRunPolicy",
+                "metadata": {"name": "x-11111111111111111111"},
+                "spec": {"title": "Custom Policy"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
     cmd = [
         "gcx",
         "resources",
@@ -881,6 +993,8 @@ def test_batch_push_diagnostics_uses_readonly_validate_for_dashboards_and_folder
         "data/PRD/d-good-dash.yaml",
         "-p",
         "data/PRD/a-bad-alert.yaml",
+        "-p",
+        "data/PRD/x-custom-policy.yaml",
     ]
     recorded_cmds: list[list[str]] = []
 
@@ -892,20 +1006,131 @@ def test_batch_push_diagnostics_uses_readonly_validate_for_dashboards_and_folder
             return MagicMock(returncode=4, stdout="", stderr="error: invalid promql expression")
         return MagicMock(returncode=0, stdout="✔ No errors found.", stderr="")
 
-    with patch("subprocess.run", side_effect=fake_run):
-        exit_code = _execute_commands([cmd], repo_root=Path("/fake"), is_apply=True, data_dir="data")
+    REGISTRY.register(_NoDryRunCustomHandler())
+    try:
+        with patch("subprocess.run", side_effect=fake_run):
+            exit_code = _execute_commands([cmd], repo_root=tmp_path, is_apply=True, data_dir="data")
+    finally:
+        REGISTRY.unregister("NoDryRunPolicy")
 
     assert exit_code == 4
-    # Wywołania diagnostyczne (indeksy 1..3): validate dla folderu i dashboardu, push tylko dla alertu
+    # validate dla folderu i dashboardu, push dla alertu oraz niestandardowego x-* (przez REGISTRY, nie fallback nazwy!)
     assert recorded_cmds[1][:3] == ["gcx", "resources", "validate"]
     assert recorded_cmds[1][-1] == "data/PRD/folder.yaml"
     assert recorded_cmds[2][:3] == ["gcx", "resources", "validate"]
     assert recorded_cmds[2][-1] == "data/PRD/d-good-dash.yaml"
     assert recorded_cmds[3][:3] == ["gcx", "resources", "push"]
     assert recorded_cmds[3][-1] == "data/PRD/a-bad-alert.yaml"
+    assert recorded_cmds[4][:3] == ["gcx", "resources", "push"]
+    assert recorded_cmds[4][-1] == "data/PRD/x-custom-policy.yaml"
 
     captured = capsys.readouterr()
     assert "PRD/a-bad-alert.yaml" in captured.out
     assert "invalid promql expression" in captured.out
+
+
+def test_cli_deploy_mode_git_diff_and_skip_diff_does_not_mutate_disk(tmp_path: Path) -> None:
+    """
+    Sprawdza tryb CLI `deploy` end-to-end (zarówno Git diff po merge, jak i `--skip-diff`):
+    1. `deploy` nie uruchamia normalizacji (nie kasuje surowych plików na dysku).
+    2. W trybie Git diff (`HEAD~1` -> `HEAD`) wypycha wyłącznie zasoby zmienione w commicie.
+    3. W trybie `--skip-diff` wypycha 100% kanonicznych zasobów z dysku bez kasowania czegokolwiek.
+    """
+    repo = tmp_path / "repo"
+    app_dir = repo / "grafana" / "Applications" / "Orders"
+    app_dir.mkdir(parents=True)
+
+    _git(repo, "init")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "Test User")
+
+    (app_dir / "dash1.json").write_text(
+        json.dumps({"title": "Orders V1", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+    reconcile_data_directory(repo / "grafana")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Commit 1")
+
+    (app_dir / "dash2.json").write_text(
+        json.dumps({"title": "Orders V2", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+    reconcile_data_directory(repo / "grafana")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "Commit 2")
+
+    # Zostawiamy niezakomitowany surowy plik na dysku: `deploy` nie może go normalizować ani usunąć!
+    untracked_raw = app_dir / "untouched-raw.json"
+    untracked_raw.write_text(
+        json.dumps({"title": "Should Stay Raw", "schemaVersion": 39, "panels": []}),
+        encoding="utf-8",
+    )
+
+    real_subprocess_run = subprocess.run
+    gcx_calls: list[list[str]] = []
+
+    def intercept_run(cmd: list[str], *args, **kwargs):
+        if cmd and cmd[0] == "gcx":
+            gcx_calls.append(cmd)
+            return MagicMock(returncode=0, stdout="✔ ok", stderr="")
+        return real_subprocess_run(cmd, *args, **kwargs)
+
+    # 1. `deploy` Git diff (HEAD~1 -> HEAD): wypycha wyłącznie `d-orders-v2.yaml`
+    summary_diff = tmp_path / "deploy_diff.md"
+    with patch("subprocess.run", side_effect=intercept_run):
+        rc_diff = cli_main(
+            [
+                "deploy",
+                "--repo-root",
+                str(repo),
+                "--data-dir",
+                "grafana",
+                "--base-ref",
+                "HEAD~1",
+                "--target-ref",
+                "HEAD",
+                "--gcx-bin",
+                "gcx",
+                "--summary-file",
+                str(summary_diff),
+            ]
+        )
+
+    assert rc_diff == 0
+    assert untracked_raw.exists()
+    assert not (app_dir / "d-should-stay-raw.yaml").exists()
+    assert len(gcx_calls) == 2  # pre-flight validate + push
+    assert gcx_calls[0][:3] == ["gcx", "resources", "validate"]
+    assert gcx_calls[1] == ["gcx", "resources", "push", "-p", "grafana/Applications/Orders/d-orders-v2.yaml"]
+    assert "Apply: 1 to add, 0 to change, 0 to destroy." in summary_diff.read_text(encoding="utf-8")
+
+    # 2. `deploy --skip-diff`: wypycha wszystkie 4 zasoby kanoniczne (2 foldery + 2 dashboardy), 0 delete
+    gcx_calls.clear()
+    summary_full = tmp_path / "deploy_full.md"
+    with patch("subprocess.run", side_effect=intercept_run):
+        rc_full = cli_main(
+            [
+                "deploy",
+                "--repo-root",
+                str(repo),
+                "--data-dir",
+                "grafana",
+                "--skip-diff",
+                "--gcx-bin",
+                "gcx",
+                "--summary-file",
+                str(summary_full),
+            ]
+        )
+
+    assert rc_full == 0
+    assert len(gcx_calls) == 2
+    assert gcx_calls[1][:3] == ["gcx", "resources", "push"]
+    assert "grafana/Applications/folder.yaml" in gcx_calls[1]
+    assert "grafana/Applications/Orders/folder.yaml" in gcx_calls[1]
+    assert "grafana/Applications/Orders/d-orders-v1.yaml" in gcx_calls[1]
+    assert "grafana/Applications/Orders/d-orders-v2.yaml" in gcx_calls[1]
+    assert "Apply: 4 to add, 0 to change, 0 to destroy." in summary_full.read_text(encoding="utf-8")
 
 

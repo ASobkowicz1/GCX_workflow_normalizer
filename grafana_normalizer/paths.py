@@ -5,7 +5,6 @@ import re
 import unicodedata
 from pathlib import Path
 
-MANAGED_UID_PATTERN = re.compile(r"^(f|d|a|r)-[0-9a-f]{20}$")
 POLISH_TRANSLATION_TABLE = str.maketrans(
     {
         "ą": "a",
@@ -44,9 +43,9 @@ def is_managed_uid(name: str) -> bool:
 
 def get_canonical_folder_path(root_path: Path, target_path: Path) -> str | None:
     """
-    Wyznacza kanoniczną ścieżkę folderu Grafany względem katalogu głównego `data/`.
-    Zwraca None dla samego katalogu głównego, plików leżących bezpośrednio w `data/`
-    oraz ścieżek znajdujących się poza `data/`.
+    Wyznacza kanoniczną ścieżkę folderu Grafany względem katalogu głównego `grafana/`.
+    Zwraca None dla samego katalogu głównego, plików leżących bezpośrednio w `grafana/`
+    oraz ścieżek znajdujących się poza `grafana/`.
     """
     root_path = root_path.resolve()
     target_path = target_path.resolve()

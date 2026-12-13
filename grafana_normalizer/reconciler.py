@@ -1,19 +1,9 @@
 """Moduł uzgadniający stan katalogów `grafana/` (zasoby folderowe) oraz `operations/` (zasoby globalne) z dwufazowym atomowym zapisem."""
 
 import contextlib
-import json
-import subprocess
-import sys
-import urllib.parse
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from grafana_normalizer import transformer
 from grafana_normalizer.config import (
     DEFAULT_OPERATIONS_DIR,
     FOLDER_MANIFEST_NAME,
@@ -26,7 +16,7 @@ from grafana_normalizer.models import (
     ReconcileResult,
     ValidationIssue,
 )
-from grafana_normalizer.parser import detect_and_parse, dump_yaml, load_yaml
+from grafana_normalizer.parser import detect_and_parse, dump_yaml
 from grafana_normalizer.paths import (
     generate_uid,
     get_canonical_folder_path,
@@ -42,8 +32,9 @@ from grafana_normalizer.plugins import (
 from grafana_normalizer.resources import (
     REGISTRY,
     CandidateResource,
+    FolderHandler,
     ResourceScope,
-    extract_folder_owner_team_uid,
+    TeamDirectoryCache,
 )
 
 
@@ -67,95 +58,6 @@ def _write_yaml_if_changed(target_path: Path, manifest: dict[str, Any], dry_run:
                 tmp_path.unlink()
             raise
     return True
-
-
-def _read_existing_folder_owner_uid(folder_manifest_path: Path) -> str | None:
-    """Odczytuje dotychczasowy UID zespołu z istniejącego pliku `folder.yaml` na dysku."""
-    if not folder_manifest_path.is_file():
-        return None
-    try:
-        doc = load_yaml(folder_manifest_path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
-        return None
-    if not isinstance(doc, dict):
-        return None
-    raw_meta = doc.get("metadata")
-    if not isinstance(raw_meta, dict):
-        return None
-    return extract_folder_owner_team_uid(raw_meta)
-
-
-def resolve_team_uid_via_gcx(
-    owner_ref: str,
-    gcx_bin: str,
-    cache: dict[str, tuple[str | None, str | None]],
-) -> tuple[str | None, str | None]:
-    """
-    Rozwiązuje kod zespołu (np. 'L5A2' z 'Cloud Operations Team | L5A2') lub krótką nazwę
-    zespołu (np. 'DevOps') do UID zespołu na docelowym stacku Grafany poprzez `gcx api`.
-    """
-    query_str = owner_ref.strip()
-    needle = query_str.lower()
-    if needle in cache:
-        return cache[needle]
-
-    qs = urllib.parse.urlencode({"query": query_str, "perpage": "1000"})
-    cmd = [gcx_bin, "api", f"/api/teams/search?{qs}", "-o", "json"]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    except FileNotFoundError:
-        res: tuple[str | None, str | None] = (None, f"gcx binary not found: '{gcx_bin}'")
-        cache[needle] = res
-        return res
-
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip() or f"exit code {proc.returncode}"
-        res = (
-            None,
-            f"Failed to query Grafana teams via gcx api for owner '{query_str}': {detail}",
-        )
-        cache[needle] = res
-        return res
-
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        res = (None, f"Unexpected non-JSON response from Grafana teams API for owner '{query_str}'")
-        cache[needle] = res
-        return res
-
-    raw_teams = payload.get("teams") if isinstance(payload, dict) else None
-    if not isinstance(raw_teams, list):
-        res = (None, f"Unexpected response structure from Grafana teams API for owner '{query_str}'")
-        cache[needle] = res
-        return res
-
-    matched_by_uid: dict[str, str] = {}
-    for team in raw_teams:
-        if not isinstance(team, dict):
-            continue
-        team_uid = str(team.get("uid", "")).strip()
-        team_name = str(team.get("name", "")).strip()
-        if not team_uid or not team_name:
-            continue
-        is_exact_name = team_name.lower() == needle
-        is_code_suffix = "|" in team_name and team_name.rsplit("|", 1)[1].strip().lower() == needle
-        if is_exact_name or is_code_suffix:
-            matched_by_uid[team_uid] = team_name
-
-    if not matched_by_uid:
-        res = (None, f"Team matching owner '{query_str}' was not found in Grafana")
-    elif len(matched_by_uid) > 1:
-        names_str = ", ".join(sorted(repr(name) for name in matched_by_uid.values()))
-        res = (
-            None,
-            f"Ambiguous owner '{query_str}' matched multiple Grafana teams: {names_str}",
-        )
-    else:
-        res = (next(iter(matched_by_uid.keys())), None)
-
-    cache[needle] = res
-    return res
 
 
 def _resolve_target_collisions(
@@ -252,7 +154,13 @@ def reconcile_data_directory(
     dirs_with_resources: set[Path] = set()
     folder_owners: dict[Path, tuple[Path, str]] = {}
     invalid_owner_dirs: set[Path] = set()
-    team_cache: dict[str, tuple[str | None, str | None]] = {}
+    team_cache = TeamDirectoryCache()
+    registered_folder_handler = REGISTRY.get_by_kind("Folder")
+    folder_handler = (
+        registered_folder_handler
+        if isinstance(registered_folder_handler, FolderHandler)
+        else FolderHandler()
+    )
 
     planned_writes: list[tuple[Path, dict[str, Any]]] = []
     planned_raw_deletes: list[Path] = []
@@ -384,7 +292,7 @@ def reconcile_data_directory(
 
         planned_raw_deletes.extend(sorted(raw_files_to_delete))
 
-    # FAZA 1 / KROK 2: Planowanie manifestów `folder.yaml` od najgłębszego poziomu w górę (L4 -> L1)
+    # FAZA 1 / KROK 2: Planowanie manifestów `folder.yaml` od najgłębszego poziomu w górę (L4 -> L0)
     active_dirs: set[Path] = set(dirs_with_resources)
 
     for folder_dir, canonical_path, depth in reversed(valid_dirs):
@@ -400,34 +308,16 @@ def reconcile_data_directory(
                 parent_canonical = canonical_path.rsplit("/", 1)[0]
                 parent_uid = generate_uid("f", parent_canonical)
 
-            owner_team_uid: str | None = None
-            if folder_dir in folder_owners:
-                owner_file, owner_ref = folder_owners[folder_dir]
-                if gcx_bin:
-                    resolved_uid, owner_err = resolve_team_uid_via_gcx(
-                        owner_ref, gcx_bin, team_cache
-                    )
-                    if owner_err:
-                        result.issues.append(
-                            ValidationIssue(
-                                path=owner_file,
-                                severity=IssueSeverity.ERROR,
-                                message=owner_err,
-                            )
-                        )
-                        owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
-                    else:
-                        owner_team_uid = resolved_uid
-                else:
-                    owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
-            elif folder_dir in invalid_owner_dirs:
-                owner_team_uid = _read_existing_folder_owner_uid(folder_manifest_path)
-
-            folder_manifest = transformer.build_folder_manifest(
+            folder_manifest = folder_handler.build_manifest_with_owner(
                 title=folder_dir.name,
                 folder_uid=folder_uid,
                 parent_uid=parent_uid,
-                owner_team_uid=owner_team_uid,
+                folder_manifest_path=folder_manifest_path,
+                owner_entry=folder_owners.get(folder_dir),
+                has_invalid_owner_file=folder_dir in invalid_owner_dirs,
+                gcx_bin=gcx_bin,
+                team_cache=team_cache,
+                issues=result.issues,
             )
             if mutating_plugins:
                 folder_ctx = PluginContext(
