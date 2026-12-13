@@ -6,8 +6,10 @@ import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 import yaml
 
+from grafana_normalizer import config
 from grafana_normalizer.cli import main as cli_main
 from grafana_normalizer.models import IssueSeverity
 from grafana_normalizer.plugins.loader import DEFAULT_PLUGINS_DIR
@@ -571,7 +573,7 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     plugins_dir = tmp_path / "plugins"
     mutating_dir = plugins_dir / "mutating"
     mutating_dir.mkdir(parents=True)
-    src_plugin = DEFAULT_PLUGINS_DIR / "default" / "mutating" / "_02_strip_alert_panel_links.py"
+    src_plugin = DEFAULT_PLUGINS_DIR / "mutating" / "_02_strip_alert_panel_links.py"
     assert src_plugin.is_file()
     shutil.copy2(src_plugin, mutating_dir / "02_strip_alert_panel_links.py")
 
@@ -648,84 +650,97 @@ def test_folder_supported_in_mutating_and_validating_plugins(tmp_path: Path) -> 
     assert "Subfolder has no folder_owner.yaml defined" in summary_file.read_text(encoding="utf-8")
 
 
-def test_layered_plugins_inherit_override_interleave_disable_and_ctx_env(
+def test_declarative_plugin_filters_severity_and_global_folder_excludes(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """
-    Sprawdza wszystkie mechanizmy warstwowych wtyczek (`default/` + `<env>/`):
-    1. Dziedziczenie z `default/` + przekazywanie `ctx.env` (nawet gdy katalog `<env>/` nie istnieje, np. `dev`).
-    2. Przeplatanie alfabetyczne między warstwami (`01_base` z default -> `05_prd` z prd -> `10_tail` z default).
-    3. Nadpisanie pliku o tej samej nazwie (`10_quality.py`: WARNING w `default/` -> ERROR w `prd/`).
-    4. Wyłączenie odziedziczonej wtyczki 1-linijkowym `DISABLED = True` (w `tech/validating/10_quality.py`).
-    5. Automatyczny odczyt środowiska ze zmiennej `GRAFANA_ENV` przy braku flagi `--env`.
+    Sprawdza płaski, deklaratywny model wtyczek (`plugins/mutating/` i `plugins/validating/`):
+    1. `KINDS`, `ENVS`, `EXCLUDE_ENVS`, `DISABLED = True` oraz fallback na zmienną `GRAFANA_ENV`.
+    2. `INCLUDE_FOLDERS` i `EXCLUDE_FOLDERS` (prefiks od roota bez kolizji `Lab` vs `Lab2` oraz `**/Sandbox`).
+    3. `SEVERITY = {"default": "warning", "prd": "error"}` z `ctx.issue(...)`.
+    4. Globalne wykluczenie folderów `config.VALIDATING_EXCLUDE_FOLDERS`.
     """
     plugins_dir = tmp_path / "plugins"
-    for rel in (
-        "default/mutating",
-        "default/validating",
-        "prd/mutating",
-        "prd/validating",
-        "tech/validating",
-    ):
-        (plugins_dir / rel).mkdir(parents=True)
+    (plugins_dir / "mutating").mkdir(parents=True)
+    (plugins_dir / "validating").mkdir(parents=True)
 
-    # Warstwa default: 2 mutatory (01 i 10) + 1 walidator (10 -> WARNING)
-    (plugins_dir / "default" / "mutating" / "01_base.py").write_text(
+    # Mutator 01: tylko dla Dashboardów, wszędzie, dopisuje `base:<env>`
+    (plugins_dir / "mutating" / "01_base_tag.py").write_text(
+        "KINDS = ('Dashboard',)\n"
         "def mutate(manifest, ctx):\n"
-        "    if ctx.kind == 'Dashboard':\n"
-        "        manifest['spec'].setdefault('tags', []).append(f'01-base:{ctx.env}')\n",
+        "    manifest['spec'].setdefault('tags', []).append(f'base:{ctx.env}')\n",
         encoding="utf-8",
     )
-    (plugins_dir / "default" / "mutating" / "10_tail.py").write_text(
+    # Mutator 05: wyłącznie na PRD, wyklucza `Infrastructure/Lab` (ale NIE `Infrastructure/Lab2`)
+    (plugins_dir / "mutating" / "05_prd_only.py").write_text(
+        "KINDS = ('Dashboard',)\n"
+        "ENVS = ('prd',)\n"
+        "EXCLUDE_FOLDERS = ('Infrastructure/Lab',)\n"
         "def mutate(manifest, ctx):\n"
-        "    if ctx.kind == 'Dashboard':\n"
-        "        manifest['spec'].setdefault('tags', []).append('10-tail')\n",
+        "    manifest['spec'].setdefault('tags', []).append('prd-tag')\n",
         encoding="utf-8",
     )
-    (plugins_dir / "default" / "validating" / "10_quality.py").write_text(
-        "def validate(manifest, ctx):\n"
-        "    if ctx.kind == 'Dashboard':\n"
-        "        return [ctx.warning(f'DEFAULT_WARN:{ctx.env}')]\n"
-        "    return []\n",
-        encoding="utf-8",
-    )
-
-    # Nakładka PRD: mutator 05 wpleciony pomiędzy 01 a 10 + nadpisanie 10_quality.py (ERROR!)
-    (plugins_dir / "prd" / "mutating" / "05_prd_middle.py").write_text(
-        "def mutate(manifest, ctx):\n"
-        "    if ctx.kind == 'Dashboard':\n"
-        "        manifest['spec'].setdefault('tags', []).append('05-prd')\n",
-        encoding="utf-8",
-    )
-    (plugins_dir / "prd" / "validating" / "10_quality.py").write_text(
-        "def validate(manifest, ctx):\n"
-        "    if ctx.kind == 'Dashboard':\n"
-        "        return [ctx.error(f'PRD_STRICT_ERROR:{ctx.env}')]\n"
-        "    return []\n",
-        encoding="utf-8",
-    )
-
-    # Nakładka TECH: 1-linijkowe wyłączenie domyślnego 10_quality.py bez definiowania funkcji `validate`
-    (plugins_dir / "tech" / "validating" / "10_quality.py").write_text(
+    # Mutator 09: wyłączony 1-linijkowo przez DISABLED = True (bez funkcji mutate)
+    (plugins_dir / "mutating" / "09_disabled.py").write_text(
         "DISABLED = True\n",
         encoding="utf-8",
     )
 
-    def _prepare_data(subdir: str) -> Path:
-        root = tmp_path / subdir
-        app_dir = root / "Applications" / "Frontend"
-        app_dir.mkdir(parents=True)
-        (app_dir / "raw.json").write_text(
-            json.dumps({"title": "Env Test", "schemaVersion": 39, "panels": []}),
-            encoding="utf-8",
-        )
+    # Walidator 10: AlertRule, pomijany na `tech` oraz w `**/Sandbox`, SEVERITY: warning domyślnie, error na PRD
+    (plugins_dir / "validating" / "10_runbook.py").write_text(
+        "KINDS = ('AlertRule',)\n"
+        "EXCLUDE_ENVS = ('tech',)\n"
+        "EXCLUDE_FOLDERS = ('**/Sandbox',)\n"
+        "SEVERITY = {'default': 'warning', 'prd': 'error'}\n"
+        "def validate(manifest, ctx):\n"
+        "    if not manifest.get('spec', {}).get('annotations', {}).get('runbook_url'):\n"
+        "        return [ctx.issue(f'RUNBOOK_MISSING:{ctx.canonical_folder}')]\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+    # Walidator 20: wyłącznie w `Applications/*` (INCLUDE_FOLDERS), zawsze WARNING
+    (plugins_dir / "validating" / "20_apps_only.py").write_text(
+        "KINDS = ('Dashboard',)\n"
+        "INCLUDE_FOLDERS = ('Applications',)\n"
+        "SEVERITY = 'warning'\n"
+        "def validate(manifest, ctx):\n"
+        "    return [ctx.issue(f'APP_CHECK:{ctx.canonical_folder}')]\n",
+        encoding="utf-8",
+    )
+
+    def _prepare_tree(name: str) -> Path:
+        root = tmp_path / name
+        for rel in (
+            "Applications/Frontend",
+            "Applications/Sandbox",
+            "Infrastructure/Lab/Sub",
+            "Infrastructure/Lab2",
+        ):
+            folder = root / rel
+            folder.mkdir(parents=True)
+            (folder / "dash.json").write_text(
+                json.dumps({"title": f"Dash {folder.name}", "schemaVersion": 39, "panels": []}),
+                encoding="utf-8",
+            )
+            alert = {
+                "apiVersion": "rules.alerting.grafana.app/v1beta1",
+                "kind": "AlertRule",
+                "metadata": {"name": f"raw-{folder.name.lower()}", "uid": f"uid-{folder.name.lower()}"},
+                "spec": {
+                    "title": f"Alert {folder.name}",
+                    "trigger": {"interval": "1m"},
+                    "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+                },
+            }
+            (folder / "alert.yaml").write_text(yaml.safe_dump(alert), encoding="utf-8")
         return root
 
     monkeypatch.delenv("GRAFANA_ENV", raising=False)
+    monkeypatch.setattr(config, "VALIDATING_EXCLUDE_FOLDERS", ())
 
-    # 1. --env dev (katalog plugins/dev/ nie istnieje -> działa czysty default z ctx.env == "dev")
-    dev_dir = _prepare_data("data_dev")
+    # 1. --env dev: 10_runbook daje tylko WARNING (exit 0), 05_prd_only nie uruchamia się, Sandbox wykluczony
+    dev_dir = _prepare_tree("data_dev")
     dev_summary = tmp_path / "dev.md"
     exit_dev = cli_main(
         [
@@ -744,15 +759,17 @@ def test_layered_plugins_inherit_override_interleave_disable_and_ctx_env(
     )
     assert exit_dev == 0
     dev_dash = yaml.safe_load(
-        (dev_dir / "Applications" / "Frontend" / "d-env-test.yaml").read_text(encoding="utf-8")
+        (dev_dir / "Applications" / "Frontend" / "d-dash-frontend.yaml").read_text(encoding="utf-8")
     )
-    assert dev_dash["spec"]["tags"] == ["01-base:dev", "10-tail"]
+    assert dev_dash["spec"]["tags"] == ["base:dev"]
     dev_md = dev_summary.read_text(encoding="utf-8")
-    assert "DEFAULT_WARN:dev" in dev_md
-    assert "PRD_STRICT_ERROR" not in dev_md
+    assert "RUNBOOK_MISSING:Applications/Frontend" in dev_md
+    assert "RUNBOOK_MISSING:Applications/Sandbox" not in dev_md
+    assert "APP_CHECK:Applications/Frontend" in dev_md
+    assert "APP_CHECK:Infrastructure/Lab2" not in dev_md
 
-    # 2. --env prd (przeplatanie 01 -> 05 -> 10 oraz nadpisanie 10_quality.py -> ERROR, kod wyjścia 1)
-    prd_dir = _prepare_data("data_prd")
+    # 2. --env PRD: 10_runbook daje ERROR (exit 1); 05_prd_only pomija Infrastructure/Lab/Sub, ale NIE Infrastructure/Lab2!
+    prd_dir = _prepare_tree("data_prd")
     prd_summary = tmp_path / "prd.md"
     exit_prd = cli_main(
         [
@@ -770,16 +787,21 @@ def test_layered_plugins_inherit_override_interleave_disable_and_ctx_env(
         ]
     )
     assert exit_prd == 1
-    prd_dash = yaml.safe_load(
-        (prd_dir / "Applications" / "Frontend" / "d-env-test.yaml").read_text(encoding="utf-8")
+    lab_sub_dash = yaml.safe_load(
+        (prd_dir / "Infrastructure" / "Lab" / "Sub" / "d-dash-sub.yaml").read_text(encoding="utf-8")
     )
-    assert prd_dash["spec"]["tags"] == ["01-base:prd", "05-prd", "10-tail"]
+    lab2_dash = yaml.safe_load(
+        (prd_dir / "Infrastructure" / "Lab2" / "d-dash-lab2.yaml").read_text(encoding="utf-8")
+    )
+    assert lab_sub_dash["spec"]["tags"] == ["base:prd"]
+    assert lab2_dash["spec"]["tags"] == ["base:prd", "prd-tag"]
     prd_md = prd_summary.read_text(encoding="utf-8")
-    assert "PRD_STRICT_ERROR:prd" in prd_md
-    assert "DEFAULT_WARN" not in prd_md
+    assert "❌" in prd_md
+    assert "RUNBOOK_MISSING:Applications/Frontend" in prd_md
+    assert "RUNBOOK_MISSING:Applications/Sandbox" not in prd_md
 
-    # 3. --env tech (DISABLED = True wyłącza 10_quality.py z default, zero ostrzeżeń i błędów)
-    tech_dir = _prepare_data("data_tech")
+    # 3. --env tech: EXCLUDE_ENVS=('tech',) całkowicie wyłącza 10_runbook
+    tech_dir = _prepare_tree("data_tech")
     tech_summary = tmp_path / "tech.md"
     exit_tech = cli_main(
         [
@@ -797,29 +819,194 @@ def test_layered_plugins_inherit_override_interleave_disable_and_ctx_env(
         ]
     )
     assert exit_tech == 0
-    tech_md = tech_summary.read_text(encoding="utf-8")
-    assert "DEFAULT_WARN" not in tech_md
-    assert "PRD_STRICT_ERROR" not in tech_md
+    assert "RUNBOOK_MISSING" not in tech_summary.read_text(encoding="utf-8")
 
-    # 4. Fallback na zmienną środowiskową GRAFANA_ENV=prd bez flagi --env
+    # 4. Globalne config.VALIDATING_EXCLUDE_FOLDERS + GRAFANA_ENV=prd
     monkeypatch.setenv("GRAFANA_ENV", "prd")
-    env_var_dir = _prepare_data("data_env_var")
-    env_var_summary = tmp_path / "env_var.md"
-    exit_env_var = cli_main(
+    monkeypatch.setattr(config, "VALIDATING_EXCLUDE_FOLDERS", ("Applications", "Infrastructure"))
+    global_dir = _prepare_tree("data_global_excl")
+    global_summary = tmp_path / "global_excl.md"
+    exit_global = cli_main(
         [
             "plan",
             "--data-dir",
-            str(env_var_dir),
+            str(global_dir),
             "--plugins-dir",
             str(plugins_dir),
             "--skip-diff",
             "--skip-gcx",
             "--summary-file",
-            str(env_var_summary),
+            str(global_summary),
         ]
     )
-    assert exit_env_var == 1
-    assert "PRD_STRICT_ERROR:prd" in env_var_summary.read_text(encoding="utf-8")
+    assert exit_global == 0
+    global_md = global_summary.read_text(encoding="utf-8")
+    assert "RUNBOOK_MISSING" not in global_md
+    assert "APP_CHECK" not in global_md
+
+
+def test_declarative_plugin_header_validation_errors(tmp_path: Path) -> None:
+    """Sprawdza walidację błędów i literówek w nagłówkach deklaratywnych wtyczek."""
+    plugins_dir = tmp_path / "bad_headers"
+    (plugins_dir / "mutating").mkdir(parents=True)
+    (plugins_dir / "validating").mkdir(parents=True)
+
+    # Brak przecinka -> bare str zamiast krotki
+    (plugins_dir / "mutating" / "01_bare_str.py").write_text(
+        "KINDS = ('Dashboard')\n"
+        "def mutate(manifest, ctx):\n"
+        "    return manifest\n",
+        encoding="utf-8",
+    )
+    # SEVERITY w mutating (dozwolone tylko w validating)
+    (plugins_dir / "mutating" / "02_sev_in_mutator.py").write_text(
+        "SEVERITY = 'warning'\n"
+        "def mutate(manifest, ctx):\n"
+        "    return manifest\n",
+        encoding="utf-8",
+    )
+    # Literówka ENV zamiast ENVS + nie-bool DISABLED
+    (plugins_dir / "validating" / "01_typo_and_disabled.py").write_text(
+        "ENV = ('prd',)\n"
+        "DISABLED = 'false'\n"
+        "def validate(manifest, ctx):\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+    # Słownik SEVERITY bez wymaganego klucza 'default'
+    (plugins_dir / "validating" / "02_missing_default_sev.py").write_text(
+        "SEVERITY = {'prd': 'error'}\n"
+        "def validate(manifest, ctx):\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    summary_file = tmp_path / "plugins_err.md"
+    exit_code = cli_main(
+        [
+            "plugins",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "prd",
+            "--summary-file",
+            str(summary_file),
+        ]
+    )
+    assert exit_code == 1
+    report = summary_file.read_text(encoding="utf-8")
+    assert "did you forget a trailing comma?" in report
+    assert "only supported in validating plugins" in report
+    assert "did you mean 'ENVS'?" in report
+    assert "attribute 'DISABLED' must be a bool" in report
+    assert "must include a 'default' key" in report
+
+
+def test_cli_plugins_inspection_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Sprawdza nowy tryb CLI `grafana_normalizer plugins` (filtry --env, --folder, --kind, SEVERITY i powody pominięcia)."""
+    plugins_dir = tmp_path / "plugins"
+    (plugins_dir / "mutating").mkdir(parents=True)
+    (plugins_dir / "validating").mkdir(parents=True)
+
+    (plugins_dir / "mutating" / "01_dash_tags.py").write_text(
+        "KINDS = ('Dashboard',)\n"
+        "def mutate(manifest, ctx):\n"
+        "    return manifest\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "mutating" / "05_dev_only.py").write_text(
+        "ENVS = ('dev',)\n"
+        "def mutate(manifest, ctx):\n"
+        "    return manifest\n",
+        encoding="utf-8",
+    )
+    (plugins_dir / "validating" / "10_runbook.py").write_text(
+        "KINDS = ('AlertRule',)\n"
+        "EXCLUDE_ENVS = ('tech',)\n"
+        "EXCLUDE_FOLDERS = ('**/Sandbox',)\n"
+        "SEVERITY = {'default': 'warning', 'prd': 'error'}\n"
+        "def validate(manifest, ctx):\n"
+        "    return []\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(config, "VALIDATING_EXCLUDE_FOLDERS", ("Infrastructure/Lab",))
+
+    # 1. --env prd --folder grafana/Applications/Checkout/ (testuje też odcięcie prefiksu data-dir!)
+    rc1 = cli_main(
+        [
+            "plugins",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "prd",
+            "--folder",
+            "grafana/Applications/Checkout/",
+        ]
+    )
+    assert rc1 == 0
+    out1 = capsys.readouterr().out
+    assert "env: prd | folder: Applications/Checkout | kind: all" in out1
+    assert "✔ 01_dash_tags.py" in out1
+    assert "⏭ 05_dev_only.py  [skipped: env 'prd' not in ENVS=('dev',)]" in out1
+    assert "✔ 10_runbook.py  [kinds: AlertRule | severity: ERROR" in out1
+
+    # 2. --env dev --folder Applications/Sandbox -> 10_runbook pominięty przez EXCLUDE_FOLDERS
+    rc2 = cli_main(
+        [
+            "plugins",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "dev",
+            "--folder",
+            "Applications/Sandbox",
+        ]
+    )
+    assert rc2 == 0
+    out2 = capsys.readouterr().out
+    assert "✔ 05_dev_only.py" in out2
+    assert "⏭ 10_runbook.py  [skipped: folder 'Applications/Sandbox' matched EXCLUDE_FOLDERS='**/Sandbox']" in out2
+
+    # 3. --env dev --folder Infrastructure/Lab/Sub -> 10_runbook pominięty przez VALIDATING_EXCLUDE_FOLDERS
+    rc3 = cli_main(
+        [
+            "plugins",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "dev",
+            "--folder",
+            "Infrastructure/Lab/Sub",
+        ]
+    )
+    assert rc3 == 0
+    out3 = capsys.readouterr().out
+    assert "matched VALIDATING_EXCLUDE_FOLDERS='Infrastructure/Lab'" in out3
+
+    # 4. --env dev --kind Dashboard -> 10_runbook pominięty po KINDS, a --no-plugins zwraca 0
+    rc4 = cli_main(
+        [
+            "plugins",
+            "--plugins-dir",
+            str(plugins_dir),
+            "--env",
+            "dev",
+            "--kind",
+            "Dashboard",
+        ]
+    )
+    assert rc4 == 0
+    out4 = capsys.readouterr().out
+    assert "⏭ 10_runbook.py  [skipped: kind 'Dashboard' not in KINDS=('AlertRule',)]" in out4
+
+    rc5 = cli_main(["plugins", "--no-plugins"])
+    assert rc5 == 0
+    assert "Plugins are disabled" in capsys.readouterr().out
 
 
 def test_invalid_plugin_env_name_rejected(tmp_path: Path) -> None:

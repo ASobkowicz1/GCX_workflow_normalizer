@@ -6,6 +6,8 @@ from typing import Any
 from grafana_normalizer.paths import slugify_token
 from grafana_normalizer.plugins import PluginContext
 
+KINDS = ("Dashboard",)
+
 # Mapowanie głównej kategorii z nazwy folderu L0 na bazowy tag dashboardu
 ROOT_CATEGORY_TAGS: dict[str, str] = {
     "applications": "app",
@@ -28,7 +30,7 @@ def mutate(manifest: dict[str, Any], ctx: PluginContext) -> None:
     - `Infrastructure/<Cloud>` (oraz opcjonalnie `<env> Infrastructure/<Cloud>`) -> np. `infra`, `azure` / `aws`
     Zachowuje wszystkie istniejące tagi autora i pilnuje braku duplikatów (case-insensitive).
     """
-    if ctx.kind != "Dashboard" or not ctx.folder_segments:
+    if not ctx.folder_segments:
         return
 
     match = ROOT_FOLDER_RE.match(ctx.folder_segments[0].strip())

@@ -1,4 +1,4 @@
-"""Interfejs linii poleceń (CLI) obsługujący dwa tryby pracy: plan (normalizacja + walidacja) oraz deploy (wdrożenie delty)."""
+"""Interfejs linii poleceń (CLI) obsługujący tryby: plan, deploy oraz plugins (inspekcja aktywnych wtyczek)."""
 
 import argparse
 import os
@@ -16,6 +16,7 @@ from grafana_normalizer.config import (
     DEFAULT_OPERATIONS_DIR,
 )
 from grafana_normalizer.live_state import fetch_live_managed_resources
+from grafana_normalizer.models import IssueSeverity
 from grafana_normalizer.parser import detect_and_parse
 from grafana_normalizer.planner import (
     build_delta_plan,
@@ -23,7 +24,11 @@ from grafana_normalizer.planner import (
     build_live_state_plan,
     format_terraform_summary,
 )
-from grafana_normalizer.plugins import DEFAULT_PLUGINS_DIR, validate_plan_resources
+from grafana_normalizer.plugins import (
+    DEFAULT_PLUGINS_DIR,
+    inspect_plugins_report,
+    validate_plan_resources,
+)
 from grafana_normalizer.reconciler import (
     reconcile_data_directory,
     reconcile_operations_directory,
@@ -356,10 +361,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "mode",
-        choices=["plan", "deploy"],
+        choices=["plan", "deploy", "plugins"],
         help=(
             "plan: normalize files in grafana/, validate rules and generate diff plan (gcx validate); "
-            "deploy: deploy delta changes after merge using normalized files (gcx push / delete)"
+            "deploy: deploy delta changes after merge using normalized files (gcx push / delete); "
+            "plugins: inspect effective mutating/validating plugins for a stack, folder or resource kind"
         ),
     )
     parser.add_argument(
@@ -405,12 +411,22 @@ def main(argv: list[str] | None = None) -> int:
         "--plugins-dir",
         type=Path,
         default=None,
-        help="Path to directory containing layered plugins (default/ + <env>/)",
+        help="Path to directory containing plugins (mutating/ and validating/)",
     )
     parser.add_argument(
         "--env",
         default=os.environ.get("GRAFANA_ENV"),
-        help="Target stack/environment for layered plugins, e.g. dev, tech, prd (fallback: GRAFANA_ENV)",
+        help="Target stack/environment for plugin filters and SEVERITY, e.g. dev, tech, prd (fallback: GRAFANA_ENV)",
+    )
+    parser.add_argument(
+        "--folder",
+        default=None,
+        help="Optional folder path filter for 'plugins' mode (e.g. Applications/Checkout or grafana/Applications/Sandbox)",
+    )
+    parser.add_argument(
+        "--kind",
+        default=None,
+        help="Optional resource kind filter for 'plugins' mode (e.g. AlertRule, Dashboard, Folder)",
     )
     parser.add_argument(
         "--no-plugins",
@@ -428,6 +444,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_plugins
         else (args.plugins_dir.resolve() if args.plugins_dir else DEFAULT_PLUGINS_DIR)
     )
+
+    if args.mode == "plugins":
+        if plugins_dir is None:
+            _write_summary("## Effective Plugins\n\nPlugins are disabled (`--no-plugins`).", args.summary_file)
+            return 0
+        folder_filter: str | None = None
+        if args.folder:
+            cleaned_folder = args.folder.strip().replace("\\", "/").strip("/")
+            data_prefix = _normalize_data_prefix(args.data_dir)
+            if data_prefix and cleaned_folder.startswith(data_prefix):
+                cleaned_folder = cleaned_folder[len(data_prefix) :].strip("/")
+            folder_filter = cleaned_folder or None
+        report_md, plugin_issues = inspect_plugins_report(
+            plugins_dir=plugins_dir,
+            env=args.env,
+            folder=folder_filter,
+            kind=args.kind,
+        )
+        _write_summary(report_md, args.summary_file)
+        if any(issue.severity == IssueSeverity.ERROR for issue in plugin_issues):
+            return 1
+        return 0
 
     if args.live:
         # Tryb Live Sync (porównanie 1:1 repozytorium z żywym API Grafany przez `gcx resources pull`)
