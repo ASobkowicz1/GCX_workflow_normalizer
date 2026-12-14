@@ -209,9 +209,7 @@ def build_delta_plan(
     if skip_diff:
         _collect_resources_from_root(repo_root, data_root, data_root, operations_root, plan)
         if operations_root is not None and operations_root.exists():
-            _collect_resources_from_root(
-                repo_root, operations_root, data_root, operations_root, plan
-            )
+            _collect_resources_from_root(repo_root, operations_root, data_root, operations_root, plan)
         plan.items.sort(key=_plan_sort_key)
         return plan
 
@@ -323,13 +321,9 @@ def build_delta_plan(
 
     # 4. Ochrona przed jednoczesnym CREATE + DESTROY tego samego UID
     active_keys = {
-        (item.kind, item.name)
-        for item in plan.items
-        if item.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
+        (item.kind, item.name) for item in plan.items if item.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
     }
-    destroyed_keys = {
-        (item.kind, item.name) for item in plan.items if item.action == PlanActionType.DESTROY
-    }
+    destroyed_keys = {(item.kind, item.name) for item in plan.items if item.action == PlanActionType.DESTROY}
     overlapping_keys = active_keys & destroyed_keys
 
     if overlapping_keys:
@@ -427,9 +421,7 @@ def build_live_state_plan(
             if handler is None or handler.scope != expected_scope:
                 continue
 
-            kind, name, title, folder_uid, local_meta, local_spec = _extract_local_resource(
-                parsed.data, abs_path
-            )
+            kind, name, title, folder_uid, local_meta, local_spec = _extract_local_resource(parsed.data, abs_path)
             key = (kind, name)
             desired_keys.add(key)
             if kind == "Folder":
@@ -453,11 +445,7 @@ def build_live_state_plan(
                         depth=depth,
                     )
                 )
-            elif (
-                live_res.folder_uid != folder_uid
-                or live_res.metadata != local_meta
-                or live_res.spec != local_spec
-            ):
+            elif live_res.folder_uid != folder_uid or live_res.metadata != local_meta or live_res.spec != local_spec:
                 plan.items.append(
                     PlanItem(
                         action=PlanActionType.UPDATE,
@@ -520,9 +508,9 @@ def format_terraform_summary(
 ) -> str:
     """
     Generuje zwięzłe i czytelne podsumowanie w stylu Terraform Plan (blok diff)
-    zatytułowane `Deploy grafana-observability (terraform-style)`.
+    zatytułowane `Deploy grafana-observability (TF-style)`.
     """
-    lines: list[str] = ["## Deploy grafana-observability (terraform-style)", ""]
+    lines: list[str] = ["## Deploy grafana-observability (TF-style)", ""]
 
     if plan.issues:
         lines.append("## Validation Issues ⚠️")
@@ -534,9 +522,7 @@ def format_terraform_summary(
     if not plan.items:
         if is_live:
             prefix = "## No changes applied" if is_apply else "## No changes"
-            lines.append(
-                f"{prefix}. Grafana state matches repository (0 to add, 0 to change, 0 to destroy)."
-            )
+            lines.append(f"{prefix}. Grafana state matches repository (0 to add, 0 to change, 0 to destroy).")
         else:
             prefix = "No changes applied" if is_apply else "No changes"
             lines.append(f"{prefix}. Resources are up-to-date (0 to add, 0 to change, 0 to destroy).")
@@ -551,11 +537,7 @@ def format_terraform_summary(
     lines.append("```diff")
     for item in plan.items:
         sym = symbols[item.action]
-        location = (
-            item.canonical_folder
-            if item.kind == "Folder"
-            else f"{item.canonical_folder}/{item.title}"
-        )
+        location = item.canonical_folder if item.kind == "Folder" else f"{item.canonical_folder}/{item.title}"
         lines.append(f'{sym} {item.kind:<10} "{location}" ({item.name})')
     lines.append("```")
     lines.append("")
@@ -582,9 +564,7 @@ def build_gcx_delta_commands(
     """
     commands: list[list[str]] = []
 
-    push_items = [
-        i for i in plan.items if i.action in (PlanActionType.CREATE, PlanActionType.UPDATE)
-    ]
+    push_items = [i for i in plan.items if i.action in (PlanActionType.CREATE, PlanActionType.UPDATE)]
     destroy_items = [i for i in plan.items if i.action == PlanActionType.DESTROY]
 
     if dry_run:

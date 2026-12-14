@@ -77,9 +77,7 @@ def _format_command_header(
     """Tworzy czytelny nagłówek informujący użytkownika o przetwarzanych plikach/zasobach zamiast surowej komendy CLI."""
     data_prefix = _normalize_data_prefix(data_dir)
     if "validate" in cmd:
-        files = [
-            cmd[i + 1].removeprefix(data_prefix) for i in range(len(cmd) - 1) if cmd[i] == "-p"
-        ]
+        files = [cmd[i + 1].removeprefix(data_prefix) for i in range(len(cmd) - 1) if cmd[i] == "-p"]
         if files:
             lines = ["🔍 Validating resources against Grafana API:"]
             for f in files:
@@ -88,9 +86,7 @@ def _format_command_header(
         return "🔍 Validating resources against Grafana API..."
 
     if "push" in cmd:
-        files = [
-            cmd[i + 1].removeprefix(data_prefix) for i in range(len(cmd) - 1) if cmd[i] == "-p"
-        ]
+        files = [cmd[i + 1].removeprefix(data_prefix) for i in range(len(cmd) - 1) if cmd[i] == "-p"]
         if files:
             lines = ["🚀 Pushing resources to Grafana:"]
             for f in files:
@@ -99,9 +95,7 @@ def _format_command_header(
         return "🚀 Pushing resources to Grafana..."
 
     if "delete" in cmd:
-        selectors = [
-            arg for arg in cmd[1:] if not arg.startswith("-") and arg not in ("resources", "delete")
-        ]
+        selectors = [arg for arg in cmd[1:] if not arg.startswith("-") and arg not in ("resources", "delete")]
         if selectors:
             lines = ["🚀 Deleting resources from Grafana:"]
             for s in selectors:
@@ -110,11 +104,7 @@ def _format_command_header(
         return "🚀 Deleting resources from Grafana..."
 
     cmd_display = [Path(cmd[0]).name] + cmd[1:]
-    prefix = (
-        "🔍 Validating"
-        if (not is_apply or "validate" in cmd or "--dry-run" in cmd)
-        else "🚀 Applying"
-    )
+    prefix = "🔍 Validating" if (not is_apply or "validate" in cmd or "--dry-run" in cmd) else "🚀 Applying"
     return f"{prefix}: {' '.join(cmd_display)}"
 
 
@@ -198,11 +188,7 @@ def _diagnose_batch_failure(
 
     failures: list[tuple[str, str]] = []
     for f in files:
-        probe_action = (
-            "push"
-            if (action == "push" and not _supports_server_dry_run(f, repo_root))
-            else "validate"
-        )
+        probe_action = "push" if (action == "push" and not _supports_server_dry_run(f, repo_root)) else "validate"
         single_cmd = [gcx_bin, "resources", probe_action, "-p", f]
         proc = subprocess.run(single_cmd, cwd=repo_root, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -243,9 +229,7 @@ def _execute_commands(
             diag_failures = _diagnose_batch_failure(cmd, repo_root, data_dir=data_dir)
             if diag_failures:
                 action_name = "Deployment" if "push" in cmd else "Validation"
-                print(
-                    f"\n❌ {action_name} failed – {len(diag_failures)} resource(s) rejected by Grafana API:"
-                )
+                print(f"\n❌ {action_name} failed – {len(diag_failures)} resource(s) rejected by Grafana API:")
                 for f_name, reason in diag_failures:
                     print(f"  • {f_name}\n    Error: {reason}")
             else:
@@ -274,18 +258,13 @@ def _execute_commands(
         delete_failures: list[tuple[str, str]] = []
 
         for cmd in delete_cmds:
-            cmd_selectors = [
-                arg
-                for arg in cmd[1:]
-                if not arg.startswith("-") and arg not in ("resources", "delete")
-            ]
+            cmd_selectors = [arg for arg in cmd[1:] if not arg.startswith("-") and arg not in ("resources", "delete")]
             proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True)
             combined_out = f"{proc.stdout}\n{proc.stderr}".lower()
 
             if proc.returncode != 0:
                 is_absent_in_output = any(
-                    kw in combined_out
-                    for kw in ("not found", "404", "does not exist", "notfound", "cannot find")
+                    kw in combined_out for kw in ("not found", "404", "does not exist", "notfound", "cannot find")
                 )
 
                 for s in cmd_selectors:
@@ -297,13 +276,10 @@ def _execute_commands(
                     parts = s.split("/", 1)
                     if len(parts) == 2:
                         chk_cmd = [gcx_bin, "resources", "get", parts[0], parts[1]]
-                        chk_proc = subprocess.run(
-                            chk_cmd, cwd=repo_root, capture_output=True, text=True
-                        )
+                        chk_proc = subprocess.run(chk_cmd, cwd=repo_root, capture_output=True, text=True)
                         chk_out = f"{chk_proc.stdout}\n{chk_proc.stderr}".lower()
                         if chk_proc.returncode != 0 or any(
-                            kw in chk_out
-                            for kw in ("not found", "404", "does not exist", "notfound")
+                            kw in chk_out for kw in ("not found", "404", "does not exist", "notfound")
                         ):
                             # Zasób nie istnieje w Grafanie – sukces idempotencji!
                             total_already_absent += 1
@@ -311,9 +287,7 @@ def _execute_commands(
 
                         # Zasób istnieje w Grafanie: ponawiamy usunięcie indywidualne
                         retry_cmd = [gcx_bin, "resources", "delete", s, "-y"]
-                        retry_proc = subprocess.run(
-                            retry_cmd, cwd=repo_root, capture_output=True, text=True
-                        )
+                        retry_proc = subprocess.run(retry_cmd, cwd=repo_root, capture_output=True, text=True)
                         if retry_proc.returncode == 0:
                             total_deleted += 1
                             continue
@@ -321,9 +295,7 @@ def _execute_commands(
                         if retry_proc.returncode == 4 and "folders/" in s:
                             msg = "Folder could not be deleted (exit code 4): it still contains active resources or child folders in Grafana."
                         else:
-                            msg = _extract_error_detail(
-                                retry_proc.stdout, retry_proc.stderr, retry_proc.returncode
-                            )
+                            msg = _extract_error_detail(retry_proc.stdout, retry_proc.stderr, retry_proc.returncode)
                         delete_failures.append((s, msg))
                     else:
                         msg = _extract_error_detail(proc.stdout, proc.stderr, proc.returncode)
@@ -332,9 +304,7 @@ def _execute_commands(
                 total_deleted += len(cmd_selectors)
 
         if delete_failures:
-            print(
-                f"\n❌ Deletion failed – {len(delete_failures)} resource(s) could not be deleted:"
-            )
+            print(f"\n❌ Deletion failed – {len(delete_failures)} resource(s) could not be deleted:")
             for sel, reason in delete_failures:
                 print(f"  • {sel}\n    Error: {reason}")
             print("❌ Command failed with exit code 4")
@@ -357,7 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     """Główny punkt wejścia programu obsługujący argumenty wiersza poleceń."""
     parser = argparse.ArgumentParser(
         prog="grafana_normalizer",
-        description="GCX GitOps normalizer & terraform-style git diff deploy",
+        description="GCX GitOps normalizer & TF-style git diff deploy",
     )
     parser.add_argument(
         "mode",
@@ -368,9 +338,7 @@ def main(argv: list[str] | None = None) -> int:
             "plugins: inspect effective mutating/validating plugins for a stack, folder or resource kind"
         ),
     )
-    parser.add_argument(
-        "--repo-root", type=Path, default=Path(), help="Path to Git repository root"
-    )
+    parser.add_argument("--repo-root", type=Path, default=Path(), help="Path to Git repository root")
     parser.add_argument(
         "--data-dir",
         default=DEFAULT_DATA_DIR,
@@ -381,9 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_OPERATIONS_DIR,
         help=f"Subdirectory with global/instance-scoped Grafana resources (default: {DEFAULT_OPERATIONS_DIR})",
     )
-    parser.add_argument(
-        "--base-ref", default="HEAD", help="Base Git ref for diff comparison (e.g. origin/prd)"
-    )
+    parser.add_argument("--base-ref", default="HEAD", help="Base Git ref for diff comparison (e.g. origin/prd)")
     parser.add_argument(
         "--target-ref",
         default=None,
@@ -401,12 +367,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Compare repository state 1:1 against live Grafana Cloud API via `gcx resources pull` (drift audit & reconcile)",
     )
     parser.add_argument("--gcx-bin", default=DEFAULT_GCX_BIN, help="Path to gcx binary")
-    parser.add_argument(
-        "--skip-gcx", action="store_true", help="Only generate execution plan without invoking gcx"
-    )
-    parser.add_argument(
-        "--summary-file", type=Path, default=None, help="Save Markdown summary report to file"
-    )
+    parser.add_argument("--skip-gcx", action="store_true", help="Only generate execution plan without invoking gcx")
+    parser.add_argument("--summary-file", type=Path, default=None, help="Save Markdown summary report to file")
     parser.add_argument(
         "--plugins-dir",
         type=Path,
@@ -440,9 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     operations_subdir: str | None = args.operations_dir or None
     operations_root = (repo_root / operations_subdir) if operations_subdir else None
     plugins_dir: Path | None = (
-        None
-        if args.no_plugins
-        else (args.plugins_dir.resolve() if args.plugins_dir else DEFAULT_PLUGINS_DIR)
+        None if args.no_plugins else (args.plugins_dir.resolve() if args.plugins_dir else DEFAULT_PLUGINS_DIR)
     )
 
     if args.mode == "plugins":
@@ -492,9 +452,7 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 1
-        print(
-            f"## Found {len(live_resources)} repository managed resources in Grafana.\n"
-        )
+        print(f"## Found {len(live_resources)} repository managed resources in Grafana.\n")
 
         is_apply = args.mode == "deploy"
         plan = build_live_state_plan(
@@ -523,9 +481,7 @@ def main(argv: list[str] | None = None) -> int:
                 gcx_bin=args.gcx_bin,
                 dry_run=not is_apply,
             )
-            return _execute_commands(
-                commands, repo_root, is_apply=is_apply, data_dir=args.data_dir
-            )
+            return _execute_commands(commands, repo_root, is_apply=is_apply, data_dir=args.data_dir)
         return 0
 
     if args.mode == "plan":
