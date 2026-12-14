@@ -4,7 +4,7 @@ Produkcyjny, zunifikowany silnik GitOps w Pythonie (`grafana_normalizer`) do zar
 
 ---
 
-## 🎯 Architektura produkcyjna ("Skała")
+## 🎯 Architektura
 
 1. **Jedno narzędzie — 3 tryby porównania na wspólnym rdzeniu (`grafana_normalizer`):**
    - **Domyślny tryb Git Diff (PR & Deploy po Merge):** przetwarza i wdraża wyłącznie deltę dotkniętą w PR lub commicie (minimalny *blast radius*, czas wdrożenia 2–3 s).
