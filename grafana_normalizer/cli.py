@@ -469,19 +469,34 @@ def main(argv: list[str] | None = None) -> int:
                 plugins_dir=plugins_dir,
                 env=args.env,
             )
-        summary_md = format_terraform_summary(plan, is_apply=is_apply, is_live=True)
-        _write_summary(summary_md, args.summary_file)
-
         if plan.has_errors:
+            summary_md = format_terraform_summary(
+                plan, is_apply=is_apply, is_live=True, apply_failed=is_apply
+            )
+            _write_summary(summary_md, args.summary_file)
             return 1
 
-        if not args.skip_gcx and plan.items:
-            commands = build_gcx_delta_commands(
+        if is_apply:
+            exit_code = 0
+            if not args.skip_gcx and plan.items:
+                commands = build_gcx_delta_commands(plan, gcx_bin=args.gcx_bin, dry_run=False)
+                exit_code = _execute_commands(
+                    commands, repo_root, is_apply=True, data_dir=args.data_dir
+                )
+            summary_md = format_terraform_summary(
                 plan,
-                gcx_bin=args.gcx_bin,
-                dry_run=not is_apply,
+                is_apply=not args.skip_gcx,
+                is_live=True,
+                apply_failed=exit_code != 0,
             )
-            return _execute_commands(commands, repo_root, is_apply=is_apply, data_dir=args.data_dir)
+            _write_summary(summary_md, args.summary_file)
+            return exit_code
+
+        summary_md = format_terraform_summary(plan, is_apply=False, is_live=True)
+        _write_summary(summary_md, args.summary_file)
+        if not args.skip_gcx and plan.items:
+            commands = build_gcx_delta_commands(plan, gcx_bin=args.gcx_bin, dry_run=True)
+            return _execute_commands(commands, repo_root, is_apply=False, data_dir=args.data_dir)
         return 0
 
     if args.mode == "plan":
@@ -547,17 +562,23 @@ def main(argv: list[str] | None = None) -> int:
             target_ref=target_ref,
             skip_diff=args.skip_diff,
         )
-        summary_md = format_terraform_summary(plan, is_apply=True)
-        _write_summary(summary_md, args.summary_file)
-
+        exit_code = 0
         if not args.skip_gcx and plan.items:
             commands = build_gcx_delta_commands(
                 plan,
                 gcx_bin=args.gcx_bin,
                 dry_run=False,
             )
-            return _execute_commands(commands, repo_root, is_apply=True, data_dir=args.data_dir)
-        return 0
+            exit_code = _execute_commands(
+                commands, repo_root, is_apply=True, data_dir=args.data_dir
+            )
+        summary_md = format_terraform_summary(
+            plan,
+            is_apply=not args.skip_gcx,
+            apply_failed=exit_code != 0,
+        )
+        _write_summary(summary_md, args.summary_file)
+        return exit_code
 
     return 0
 

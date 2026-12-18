@@ -505,6 +505,7 @@ def format_terraform_summary(
     plan: ExecutionPlan,
     is_apply: bool = False,
     is_live: bool = False,
+    apply_failed: bool = False,
 ) -> str:
     """
     Generuje zwięzłe i czytelne podsumowanie w stylu Terraform Plan (blok diff)
@@ -520,12 +521,13 @@ def format_terraform_summary(
         lines.append("")
 
     if not plan.items:
+        counts = "0 added, 0 changed, 0 destroyed" if is_apply else "0 to add, 0 to change, 0 to destroy"
         if is_live:
             prefix = "## No changes applied" if is_apply else "## No changes"
-            lines.append(f"{prefix}. Grafana state matches repository (0 to add, 0 to change, 0 to destroy).")
+            lines.append(f"{prefix}. Grafana state matches repository ({counts}).")
         else:
             prefix = "No changes applied" if is_apply else "No changes"
-            lines.append(f"{prefix}. Resources are up-to-date (0 to add, 0 to change, 0 to destroy).")
+            lines.append(f"{prefix}. Resources are up-to-date ({counts}).")
         return "\n".join(lines)
 
     symbols = {
@@ -541,10 +543,18 @@ def format_terraform_summary(
         lines.append(f'{sym} {item.kind:<10} "{location}" ({item.name})')
     lines.append("```")
     lines.append("")
-    action_label = "Apply" if is_apply else "Plan"
-    lines.append(
-        f"## {action_label}: {len(plan.to_add)} to add, {len(plan.to_change)} to change, {len(plan.to_destroy)} to destroy."
-    )
+    if is_apply and not apply_failed:
+        lines.append(
+            f"## Apply: {len(plan.to_add)} added, {len(plan.to_change)} changed, {len(plan.to_destroy)} destroyed."
+        )
+    elif is_apply and apply_failed:
+        lines.append(
+            f"## Apply failed: {len(plan.to_add)} to add, {len(plan.to_change)} to change, {len(plan.to_destroy)} to destroy."
+        )
+    else:
+        lines.append(
+            f"## Plan: {len(plan.to_add)} to add, {len(plan.to_change)} to change, {len(plan.to_destroy)} to destroy."
+        )
     return "\n".join(lines)
 
 

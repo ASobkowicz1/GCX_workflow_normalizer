@@ -1103,7 +1103,7 @@ def test_cli_deploy_mode_git_diff_and_skip_diff_does_not_mutate_disk(tmp_path: P
     assert len(gcx_calls) == 2  # pre-flight validate + push
     assert gcx_calls[0][:3] == ["gcx", "resources", "validate"]
     assert gcx_calls[1] == ["gcx", "resources", "push", "-p", "grafana/Applications/Orders/d-orders-v2.yaml"]
-    assert "Apply: 1 to add, 0 to change, 0 to destroy." in summary_diff.read_text(encoding="utf-8")
+    assert "Apply: 1 added, 0 changed, 0 destroyed." in summary_diff.read_text(encoding="utf-8")
 
     # 2. `deploy --skip-diff`: wypycha wszystkie 4 zasoby kanoniczne (2 foldery + 2 dashboardy), 0 delete
     gcx_calls.clear()
@@ -1131,6 +1131,37 @@ def test_cli_deploy_mode_git_diff_and_skip_diff_does_not_mutate_disk(tmp_path: P
     assert "grafana/Applications/Orders/folder.yaml" in gcx_calls[1]
     assert "grafana/Applications/Orders/d-orders-v1.yaml" in gcx_calls[1]
     assert "grafana/Applications/Orders/d-orders-v2.yaml" in gcx_calls[1]
-    assert "Apply: 4 to add, 0 to change, 0 to destroy." in summary_full.read_text(encoding="utf-8")
+    assert "Apply: 4 added, 0 changed, 0 destroyed." in summary_full.read_text(encoding="utf-8")
+
+    # 3. Gdy `gcx` zawiedzie podczas `deploy`, podsumowanie musi zgłosić `Apply failed`, a nie `added`
+    def intercept_fail(cmd: list[str], *args, **kwargs):
+        if cmd and cmd[0] == "gcx":
+            return MagicMock(returncode=4, stdout="", stderr="error: rejected by API")
+        return real_subprocess_run(cmd, *args, **kwargs)
+
+    summary_fail = tmp_path / "deploy_fail.md"
+    with patch("subprocess.run", side_effect=intercept_fail):
+        rc_fail = cli_main(
+            [
+                "deploy",
+                "--repo-root",
+                str(repo),
+                "--data-dir",
+                "grafana",
+                "--base-ref",
+                "HEAD~1",
+                "--target-ref",
+                "HEAD",
+                "--gcx-bin",
+                "gcx",
+                "--summary-file",
+                str(summary_fail),
+            ]
+        )
+
+    assert rc_fail == 4
+    fail_text = summary_fail.read_text(encoding="utf-8")
+    assert "Apply failed: 1 to add, 0 to change, 0 to destroy." in fail_text
+    assert "1 added" not in fail_text
 
 

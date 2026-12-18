@@ -652,5 +652,5 @@ def test_cli_deploy_live_mode_repairs_drift_and_deletes_managed_orphan(tmp_path:
     ]
     assert executed_cmds[3] == ["gcx", "resources", "delete", f"dashboards/{orphan_uid}", "-y"]
     summary_text = summary_file.read_text(encoding="utf-8")
-    assert "Apply: 0 to add, 1 to change, 1 to destroy." in summary_text
+    assert "Apply: 0 added, 1 changed, 1 destroyed." in summary_text
     assert "manual-ui-dash" not in summary_text
