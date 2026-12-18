@@ -133,6 +133,118 @@ def test_builtin_dashboard_folder_tags_applications_and_infrastructure(tmp_path:
     assert res2.written_files == []
 
 
+def test_builtin_alertrule_folder_labels_applications_and_infrastructure(tmp_path: Path) -> None:
+    """
+    Sprawdza wbudowaną wtyczkę `03_alertrule_folder_labels.py`:
+    - `Applications/<App>` -> `domain: app`, `application: <slug>`
+    - `Infrastructure/<Platform>` -> `domain: infra`, `platform: <slug>`
+    - Zachowanie ręcznych wartości autora (`setdefault` — brak nadpisywania niepustych kluczy).
+    - Brak wpływu na `RecordingRule`, `Dashboard` oraz foldery spoza `Applications`/`Infrastructure`.
+    - 100% idempotentność kolejnego przebiegu.
+    """
+    data_dir = tmp_path / "grafana"
+
+    def _make_alert(title: str, labels: dict[str, str] | None = None) -> dict[str, object]:
+        spec: dict[str, object] = {
+            "title": title,
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        }
+        if labels is not None:
+            spec["labels"] = labels
+        return {
+            "apiVersion": "rules.alerting.grafana.app/v1beta1",
+            "kind": "AlertRule",
+            "metadata": {"name": "raw-alert", "uid": "raw-alert"},
+            "spec": spec,
+        }
+
+    cases: list[tuple[Path, dict[str, object], str, dict[str, str] | None]] = [
+        (
+            data_dir / "Applications" / "Backend",
+            _make_alert("Orders Errors", {"severity": "critical"}),
+            "a-orders-errors.yaml",
+            {"severity": "critical", "domain": "app", "application": "backend"},
+        ),
+        (
+            data_dir / "Applications",
+            _make_alert("Root App Alert"),
+            "a-root-app-alert.yaml",
+            {"domain": "app"},
+        ),
+        (
+            data_dir / "Infrastructure" / "Azure",
+            _make_alert("VM Disk Full"),
+            "a-vm-disk-full.yaml",
+            {"domain": "infra", "platform": "azure"},
+        ),
+        (
+            data_dir / "PRD - Infrastructure" / "AWS" / "Networking",
+            _make_alert("NAT Gateway Drop", {"team": "netops"}),
+            "a-nat-gateway-drop.yaml",
+            {"team": "netops", "domain": "infra", "platform": "aws"},
+        ),
+        (
+            data_dir / "Infrastructure" / "Azure",
+            _make_alert(
+                "Custom Override Alert",
+                {"domain": "shared", "platform": "multi-cloud", "severity": "warning"},
+            ),
+            "a-custom-override-alert.yaml",
+            {"domain": "shared", "platform": "multi-cloud", "severity": "warning"},
+        ),
+        (
+            data_dir / "Sandbox" / "Experiments",
+            _make_alert("Lab Alert"),
+            "a-lab-alert.yaml",
+            None,
+        ),
+    ]
+
+    for idx, (folder, payload, _expected_name, _expected_labels) in enumerate(cases):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"raw-{idx}.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+
+    # RecordingRule w Applications/Backend nie powinno dostać labeli z wtyczki AlertRule
+    rec_raw = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "RecordingRule",
+        "metadata": {"name": "raw-rec", "uid": "raw-rec"},
+        "spec": {
+            "title": "orders_req_rate",
+            "metric": "orders_req_rate",
+            "targetDatasourceUID": "prom-1",
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "rate(http[5m])"}}},
+        },
+    }
+    (data_dir / "Applications" / "Backend" / "raw-rec.yaml").write_text(
+        yaml.safe_dump(rec_raw), encoding="utf-8"
+    )
+
+    res1 = reconcile_data_directory(data_dir)
+    assert not res1.has_errors
+
+    for folder, _payload, expected_name, expected_labels in cases:
+        manifest = yaml.safe_load((folder / expected_name).read_text(encoding="utf-8"))
+        if expected_labels is None:
+            assert "labels" not in manifest["spec"]
+        else:
+            assert manifest["spec"]["labels"] == expected_labels
+
+    rec_manifest = yaml.safe_load(
+        (data_dir / "Applications" / "Backend" / "r-orders-req-rate.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert "labels" not in rec_manifest["spec"]
+
+    # Idempotentność w drugim przebiegu
+    res2 = reconcile_data_directory(data_dir)
+    assert not res2.has_errors
+    assert res2.written_files == []
+
+
 def test_mutating_plugins_run_in_alphabetical_order_and_ignore_underscore_files(
     tmp_path: Path,
 ) -> None:

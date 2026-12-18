@@ -56,7 +56,7 @@ Produkcyjny, zunifikowany silnik GitOps w Pythonie (`grafana_normalizer`) do zar
 │   │   └── recordingrule.py            # Handler `RecordingRule`
 │   └── plugins/                        # Wtyczki CI (`mutating/` -> `validating/`) z deklaratywnymi nagłówkami
 │       ├── loader.py                   # Loader, deklaratywne filtry (`KINDS`, `ENVS`, `EXCLUDE_FOLDERS`, `SEVERITY`) i inspekcja CLI
-│       ├── mutating/                   # 01_dashboard_folder_tags.py, 02_strip_alert_panel_links.py
+│       ├── mutating/                   # 01_dashboard_folder_tags.py, 02_strip_alert_panel_links.py, 03_alertrule_folder_labels.py
 │       └── validating/                 # _example_alertrule_quality.py
 ├── tests/                              # Zestaw testów jednostkowych i integracyjnych (`pytest`)
 └── pyproject.toml                      # Konfiguracja projektu, zależności oraz narzędzi (`pytest`, `ruff`, `pyright`)
@@ -188,6 +188,7 @@ Gdy Grafana Cloud podbije którąś wersję API (np. `iam.grafana.app` lub `rule
 1. **`plugins/mutating/*.py`** — uruchamiane w trakcie normalizacji dla zasobów `Dashboard`, `AlertRule`, `RecordingRule`, `Folder` oraz zasobów globalnych z `operations/` (przed zapisem na dysk).
    - Domyślna [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu (`Applications/<App>` $\rightarrow$ `app`, `<slug>`; `Infrastructure/<Cloud>` $\rightarrow$ `infra`, `<slug>`, z opcjonalnym prefiksem `<env>`).
    - Domyślna [`02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania z panelami dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`).
+   - Domyślna [`03_alertrule_folder_labels.py`](grafana_normalizer/plugins/mutating/03_alertrule_folder_labels.py) uzupełnia brakujące etykiety `spec.labels` w `AlertRule` na podstawie folderu (`Applications/<App>` $\rightarrow$ `domain: app`, `application: <slug>`; `Infrastructure/<Platform>` $\rightarrow$ `domain: infra`, `platform: <slug>`, bez nadpisywania ręcznych wartości autora).
 2. **`plugins/validating/*.py`** — uruchamiane w trybie `plan` (oraz `plan --live`) **wyłącznie dla zasobów dodanych lub zmodyfikowanych (`CREATE` / `UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu nietkniętych starych plików.
 
 ### Deklaratywny nagłówek na górze wtyczki (wszystkie pola opcjonalne)
