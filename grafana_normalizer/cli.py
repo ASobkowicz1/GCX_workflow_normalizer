@@ -397,6 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.live and args.skip_gcx:
+        parser.error("--skip-gcx cannot be used with --live (--live requires gcx to pull Grafana state)")
     repo_root = args.repo_root.resolve()
     data_root = repo_root / args.data_dir
     operations_subdir: str | None = args.operations_dir or None
@@ -478,25 +480,23 @@ def main(argv: list[str] | None = None) -> int:
 
         if is_apply:
             exit_code = 0
-            if not args.skip_gcx and plan.items:
+            if plan.items:
                 commands = build_gcx_delta_commands(plan, gcx_bin=args.gcx_bin, dry_run=False)
                 exit_code = _execute_commands(
                     commands, repo_root, is_apply=True, data_dir=args.data_dir
                 )
             summary_md = format_terraform_summary(
                 plan,
-                is_apply=not args.skip_gcx,
+                is_apply=True,
                 is_live=True,
                 apply_failed=exit_code != 0,
             )
             _write_summary(summary_md, args.summary_file)
             return exit_code
 
+        # `plan --live` generuje czysty raport driftu (read-only w Grafanie, bez końcowego `gcx validate`)
         summary_md = format_terraform_summary(plan, is_apply=False, is_live=True)
         _write_summary(summary_md, args.summary_file)
-        if not args.skip_gcx and plan.items:
-            commands = build_gcx_delta_commands(plan, gcx_bin=args.gcx_bin, dry_run=True)
-            return _execute_commands(commands, repo_root, is_apply=False, data_dir=args.data_dir)
         return 0
 
     if args.mode == "plan":

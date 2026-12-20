@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 import yaml
 
 from grafana_normalizer.cli import main as cli_main
@@ -351,13 +352,17 @@ def test_fetch_live_managed_resources_with_mocked_gcx_pull(tmp_path: Path) -> No
 
 def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
     """
-    Sprawdza uruchomienie zunifikowanego CLI `grafana_normalizer plan --live`
-    z flagami `--skip-gcx` i `--summary-file`.
+    Sprawdza uruchomienie zunifikowanego CLI `grafana_normalizer plan --live --summary-file`:
+    - Wykonuje wyłącznie read-only `gcx resources pull` (bez zbędnego końcowego `gcx validate`),
+    - Zapisuje kompletny raport driftu do `--summary-file`,
+    - Odrzuca sprzeczną kombinację `--live --skip-gcx`.
     """
     repo = _create_sample_local_repo(tmp_path / "repo")
     summary_file = repo / "plan-summary.md"
+    called_cmds: list[list[str]] = []
 
     def fake_subprocess_run(cmd: list[str], *args, **kwargs):
+        called_cmds.append(cmd)
         res = MagicMock()
         res.returncode = 0
         res.stdout = ""
@@ -375,17 +380,22 @@ def test_live_sync_cli_plan_summary_file(tmp_path: Path) -> None:
                 "grafana",
                 "--gcx-bin",
                 "gcx",
-                "--skip-gcx",
                 "--summary-file",
                 str(summary_file),
             ]
         )
 
     assert exit_code == 0
+    assert len(called_cmds) == 1
+    assert called_cmds[0][:3] == ["gcx", "resources", "pull"]
     assert summary_file.exists()
     content = summary_file.read_text(encoding="utf-8")
     assert "## Deploy grafana-observability (TF-style)" in content
     assert "Plan: 2 to add" in content
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main(["plan", "--live", "--skip-gcx"])
+    assert exc_info.value.code == 2
 
 
 def test_live_sync_folder_owner_yaml_and_drift_detection(tmp_path: Path) -> None:

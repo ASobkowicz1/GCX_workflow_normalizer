@@ -83,7 +83,7 @@ Domyślne wartości pochodzą z [`grafana_normalizer/config.py`](grafana_normali
 | `--operations-dir` | `operations` | Podkatalog zasobów globalnych (`ResourceScope.GLOBAL`) |
 | `--base-ref` | `HEAD` | Bazowy ref Gita dla porównania delta (tylko domyślny tryb Git diff) |
 | `--target-ref` | `None` (`HEAD` w `deploy`) | Docelowy ref Gita dla wdrożenia po merge (tylko tryb Git diff) |
-| `--live` | `False` | Porównanie 1:1 dysku z żywym API Grafany (`gcx resources pull`); wyklucza się z `--skip-diff` |
+| `--live` | `False` | Porównanie 1:1 dysku z żywym API Grafany (`gcx resources pull`); wyklucza się z `--skip-diff` i `--skip-gcx` |
 | `--skip-diff` | `False` | Pełny skan wszystkich plików na dysku bez Gita; wyklucza się z `--live` |
 | `--env` | `$GRAFANA_ENV` | Docelowy stack dla filtrów `ENVS`/`EXCLUDE_ENVS`, mapy `SEVERITY` oraz `ctx.env` |
 | `--folder` | `None` | Filtr ścieżki folderu dla trybu `plugins` (np. `Applications/Checkout` lub `grafana/Applications/Sandbox`) |
@@ -91,7 +91,7 @@ Domyślne wartości pochodzą z [`grafana_normalizer/config.py`](grafana_normali
 | `--plugins-dir` | `grafana_normalizer/plugins` | Niestandardowy katalog wtyczek (`mutating/` i `validating/`) |
 | `--no-plugins` | `False` | Wyłącza wszystkie wtyczki `mutating/` i `validating/` |
 | `--gcx-bin` | `./gcx` | Ścieżka lub nazwa binarki Grafana CLI (`gcx`) |
-| `--skip-gcx` | `False` | Pomija wywołanie `gcx validate` / `push` / `delete` (tryb offline w `plan` / podgląd w `deploy`) |
+| `--skip-gcx` | `False` | Tryb offline — całkowicie pomija wywołania `gcx` (wyklucza się z `--live`) |
 | `--summary-file` | `None` | Zapisuje raport planu w Markdown do pliku (dodatkowo dopisywany do `$GITHUB_STEP_SUMMARY`) |
 
 ### 1. Tryb Git Diff (jedyny używający `--base-ref` / `--target-ref`)
@@ -106,7 +106,7 @@ python3 -m grafana_normalizer deploy --base-ref HEAD~1 --target-ref HEAD --gcx-b
 
 ### 2. Tryb `--live` (porównanie 1:1 dysk $\leftrightarrow$ żywa Grafana, bez Gita)
 Nie wymaga `--base-ref` ani `--target-ref`:
-- **Audyt dryfu (`plan --live`):**
+- **Audyt dryfu (`plan --live` — czysty raport read-only bez `validate`/`push`/`delete`):**
 ```bash
 python3 -m grafana_normalizer plan --live --env prd --gcx-bin gcx --summary-file plan.md
 ```
