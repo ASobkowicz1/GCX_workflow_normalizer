@@ -622,8 +622,10 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     """
     Sprawdza wbudowaną wtyczkę `02_strip_alert_panel_links.py`:
     - W wersji z prefiksem `_` nie jest uruchamiana i pozostawia `panelRef` / `__dashboardUid__`.
-    - Po aktywacji (`02_strip_alert_panel_links.py`) usuwa `spec.panelRef` oraz
-      `__dashboardUid__` / `__panelId__`, czyszcząc puste `annotations` i zachowując pozostałe.
+    - Po aktywacji (`02_strip_alert_panel_links.py`) usuwa niezarządzane `spec.panelRef` oraz
+      `__dashboardUid__` / `__panelId__` (i osierocone `__panelId__`), czyszcząc puste `annotations`
+      i zachowując pozostałe.
+    - Zachowuje powiązania wskazujące na zarządzane dashboardy z repozytorium (`d-<20 hex>`).
     """
     data_dir = tmp_path / "grafana"
     folder = data_dir / "PRD Applications" / "Frontend"
@@ -661,8 +663,42 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
             "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
         },
     }
+    # Przypadek C: zarządzany dashboard `d-<20 hex>` — referencje muszą zostać zachowane
+    managed_dash_uid = "d-0123456789abcdef0123"
+    alert_managed_link = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-alert-c", "uid": "raw-alert-c"},
+        "spec": {
+            "title": "Panel Linked Managed",
+            "panelRef": {"dashboardUID": managed_dash_uid, "panelID": 5},
+            "annotations": {
+                "__dashboardUid__": managed_dash_uid,
+                "__panelId__": "5",
+                "summary": "Managed link",
+            },
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
+    # Przypadek D: osierocone `__panelId__` bez `__dashboardUid__` — musi zostać usunięte
+    alert_orphaned_panel = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-alert-d", "uid": "raw-alert-d"},
+        "spec": {
+            "title": "Orphaned Panel Only",
+            "annotations": {
+                "__panelId__": "9",
+            },
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
     (folder / "raw-a.yaml").write_text(yaml.safe_dump(alert_only_link), encoding="utf-8")
     (folder / "raw-b.yaml").write_text(yaml.safe_dump(alert_with_summary), encoding="utf-8")
+    (folder / "raw-c.yaml").write_text(yaml.safe_dump(alert_managed_link), encoding="utf-8")
+    (folder / "raw-d.yaml").write_text(yaml.safe_dump(alert_orphaned_panel), encoding="utf-8")
     (folder / "dash.json").write_text(
         json.dumps({"title": "Sample Dash", "schemaVersion": 39, "panels": []}),
         encoding="utf-8",
@@ -710,6 +746,21 @@ def test_strip_alert_panel_links_plugin_inactive_by_default_and_works_when_enabl
     )
     assert "panelRef" not in doc_b_after["spec"]
     assert doc_b_after["spec"]["annotations"] == {"summary": "High CPU"}
+
+    doc_c_after = yaml.safe_load(
+        (folder / "a-panel-linked-managed.yaml").read_text(encoding="utf-8")
+    )
+    assert doc_c_after["spec"]["panelRef"] == {"dashboardUID": managed_dash_uid, "panelID": 5}
+    assert doc_c_after["spec"]["annotations"] == {
+        "__dashboardUid__": managed_dash_uid,
+        "__panelId__": "5",
+        "summary": "Managed link",
+    }
+
+    doc_d_after = yaml.safe_load(
+        (folder / "a-orphaned-panel-only.yaml").read_text(encoding="utf-8")
+    )
+    assert "annotations" not in doc_d_after["spec"]
 
     # Dashboard nie został w żaden sposób naruszony
     dash_after = yaml.safe_load((folder / "d-sample-dash.yaml").read_text(encoding="utf-8"))

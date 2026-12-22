@@ -1,5 +1,6 @@
 """Handler zasobu `Dashboard` (`dashboard.grafana.app/v1` oraz `v2`)."""
 
+import re
 from collections.abc import Iterator
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -18,6 +19,19 @@ GRAFANA_UI_PATH_PREFIXES: tuple[str, ...] = (
     "/a",
     "/goto",
 )
+
+MANAGED_DASHBOARD_UID_RE = re.compile(r"^d-[0-9a-f]{20}$")
+MANAGED_FOLDER_UID_RE = re.compile(r"^f-[0-9a-f]{20}$")
+
+
+def is_managed_dashboard_uid(uid: Any) -> bool:
+    """Sprawdza, czy podana wartość to deterministyczny UID dashboardu z repozytorium (`d-<20 hex>`)."""
+    return isinstance(uid, str) and bool(MANAGED_DASHBOARD_UID_RE.fullmatch(uid.strip()))
+
+
+def is_managed_folder_uid(uid: Any) -> bool:
+    """Sprawdza, czy podana wartość to deterministyczny UID folderu z repozytorium (`f-<20 hex>`)."""
+    return isinstance(uid, str) and bool(MANAGED_FOLDER_UID_RE.fullmatch(uid.strip()))
 
 
 def matches_grafana_host(hostname: str) -> bool:

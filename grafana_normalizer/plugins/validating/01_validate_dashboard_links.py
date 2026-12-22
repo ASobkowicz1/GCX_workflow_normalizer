@@ -12,7 +12,6 @@ W komunikatach sugeruje używanie linków opartych na tagach (`type: "dashboards
 docelowych, zarządzanych ścieżek względnych `/d/d-...` / `/dashboards/f/f-...`.
 """
 
-import re
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,15 +19,14 @@ from grafana_normalizer.models import ValidationIssue
 from grafana_normalizer.plugins import PluginContext
 from grafana_normalizer.resources.dashboard import (
     is_grafana_ui_path,
+    is_managed_dashboard_uid,
+    is_managed_folder_uid,
     iter_dashboard_link_objects,
     matches_grafana_host,
 )
 
 KINDS = ("Dashboard",)
 SEVERITY = "warning"
-
-MANAGED_DASHBOARD_UID_RE = re.compile(r"^d-[0-9a-f]{20}$")
-MANAGED_FOLDER_UID_RE = re.compile(r"^f-[0-9a-f]{20}$")
 
 
 def _format_link_label(location: str, link: dict[str, Any]) -> str:
@@ -93,7 +91,7 @@ def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIss
 
         if segments[0] in ("d", "d-solo") and len(segments) >= 2:
             target_uid = segments[1]
-            if "$" not in target_uid and not MANAGED_DASHBOARD_UID_RE.fullmatch(target_uid):
+            if "$" not in target_uid and not is_managed_dashboard_uid(target_uid):
                 issues.append(
                     ctx.issue(
                         f"Dashboard link at {label} points to unmanaged dashboard UID '{target_uid}' "
@@ -106,9 +104,7 @@ def validate(manifest: dict[str, Any], ctx: PluginContext) -> list[ValidationIss
 
         if len(segments) >= 3 and segments[0] == "dashboards" and segments[1] == "f":
             target_folder_uid = segments[2]
-            if "$" not in target_folder_uid and not MANAGED_FOLDER_UID_RE.fullmatch(
-                target_folder_uid
-            ):
+            if "$" not in target_folder_uid and not is_managed_folder_uid(target_folder_uid):
                 issues.append(
                     ctx.issue(
                         f"Dashboard link at {label} points to unmanaged folder UID "
