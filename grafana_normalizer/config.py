@@ -21,6 +21,9 @@ MAX_FOLDER_OWNER_LENGTH = 6
 # Globalne wykluczenia folderów dla wszystkich wtyczek walidujących (np. ("**/Sandbox", "Infrastructure/Lab"))
 VALIDATING_EXCLUDE_FOLDERS: tuple[str, ...] = ()
 
+# Wzorce hostów Grafany Cloud zamieniane na ścieżki względne w linkach dashboardów (np. ("*.grafana.net",))
+GRAFANA_LINK_HOSTS: tuple[str, ...] = ("*.grafana.net",)
+
 # Docelowe (kanoniczne) wersje API Kubernetes w Grafanie Cloud
 CANONICAL_FOLDER_API_VERSION = "folder.grafana.app/v1"
 CANONICAL_DASHBOARD_V1_API_VERSION = "dashboard.grafana.app/v1"

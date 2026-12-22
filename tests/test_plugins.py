@@ -1157,3 +1157,333 @@ def test_invalid_plugin_env_name_rejected(tmp_path: Path) -> None:
         )
         assert exit_code == 1
         assert "Invalid plugin environment name" in summary_file.read_text(encoding="utf-8")
+
+
+def test_builtin_relative_grafana_links_mutator_v1_and_v2(tmp_path: Path) -> None:
+    """
+    Sprawdza wbudowaną wtyczkę `04_relative_grafana_links.py` dla dashboardów v1 oraz v2:
+    - Zamienia pełne adresy `*.grafana.net` prowadzące do UI Grafany na ścieżki względne `/...`
+      z zachowaniem query string, zmiennych `${...}` i fragmentu `#top`.
+    - Obejmuje `spec.links`, linki paneli, `fieldConfig.defaults.links`, `overrides` oraz zagnieżdżone wiersze `row`.
+    - Nie rusza linków zewnętrznych, linków po tagach, dynamicznych hostów `${stack}` ani ścieżek poza UI Grafany.
+    """
+    data_dir = tmp_path / "grafana"
+    folder = data_dir / "Applications" / "Payments"
+    folder.mkdir(parents=True)
+
+    managed_dash_uid = "d-0123456789abcdef0123"
+    managed_folder_uid = "f-0123456789abcdef0123"
+
+    raw_v1 = {
+        "title": "Payments V1",
+        "schemaVersion": 39,
+        "links": [
+            {
+                "title": "Details",
+                "type": "link",
+                "url": f"https://asdevstack.grafana.net/d/{managed_dash_uid}/details?var-env=$env&${{__url_time_range}}#top",
+            },
+            {
+                "title": "Related",
+                "type": "dashboards",
+                "tags": ["payments"],
+            },
+            {
+                "title": "Jira",
+                "type": "link",
+                "url": "https://jira.company.com/browse/PAY-1",
+            },
+            {
+                "title": "Dynamic host",
+                "type": "link",
+                "url": f"https://${{stack}}.grafana.net/d/{managed_dash_uid}",
+            },
+            {
+                "title": "Non UI path",
+                "type": "link",
+                "url": "https://prometheus-01.grafana.net/api/prom",
+            },
+        ],
+        "panels": [
+            {
+                "id": 1,
+                "type": "timeseries",
+                "title": "Latency",
+                "links": [
+                    {
+                        "title": "Solo",
+                        "url": f"https://dev.grafana.net/d-solo/{managed_dash_uid}?panelId=2",
+                    }
+                ],
+                "fieldConfig": {
+                    "defaults": {
+                        "links": [
+                            {
+                                "title": "Explore",
+                                "url": "https://dev.grafana.net/explore?left=%5B%5D",
+                            }
+                        ]
+                    },
+                    "overrides": [
+                        {
+                            "matcher": {"id": "byName", "options": "p99"},
+                            "properties": [
+                                {
+                                    "id": "links",
+                                    "value": [
+                                        {
+                                            "title": "Folder",
+                                            "url": f"https://dev.grafana.net/dashboards/f/{managed_folder_uid}/payments",
+                                        }
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            },
+            {
+                "id": 2,
+                "type": "row",
+                "collapsed": True,
+                "title": "Collapsed",
+                "panels": [
+                    {
+                        "id": 3,
+                        "type": "stat",
+                        "title": "Errors",
+                        "links": [
+                            {
+                                "title": "Alerts",
+                                "url": "https://dev.grafana.net/alerting/list",
+                            }
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
+
+    raw_v2 = {
+        "apiVersion": "dashboard.grafana.app/v2",
+        "kind": "Dashboard",
+        "metadata": {"name": "raw-v2", "uid": "raw-v2"},
+        "spec": {
+            "title": "Payments V2",
+            "links": [
+                {
+                    "title": "Overview",
+                    "type": "link",
+                    "url": f"https://techstack.grafana.net/d/{managed_dash_uid}/overview?var-host=${{__value.raw}}",
+                }
+            ],
+            "elements": {
+                "panel-1": {
+                    "kind": "Panel",
+                    "spec": {
+                        "id": 1,
+                        "title": "SLO",
+                        "links": [
+                            {
+                                "title": "SLO App",
+                                "url": "https://techstack.grafana.net/a/grafana-slo-app/slo",
+                            }
+                        ],
+                        "vizConfig": {
+                            "kind": "VizConfig",
+                            "group": "timeseries",
+                            "spec": {
+                                "fieldConfig": {
+                                    "defaults": {
+                                        "links": [
+                                            {
+                                                "title": "Drilldown",
+                                                "url": f"https://techstack.grafana.net/d/{managed_dash_uid}",
+                                            }
+                                        ]
+                                    },
+                                    "overrides": [
+                                        {
+                                            "matcher": {"id": "byName", "options": "errors"},
+                                            "properties": [
+                                                {
+                                                    "id": "links",
+                                                    "value": [
+                                                        {
+                                                            "title": "Explore override",
+                                                            "url": "https://techstack.grafana.net/explore",
+                                                        }
+                                                    ],
+                                                }
+                                            ],
+                                        }
+                                    ],
+                                }
+                            },
+                        },
+                    },
+                }
+            },
+        },
+    }
+
+    (folder / "raw-v1.json").write_text(json.dumps(raw_v1), encoding="utf-8")
+    (folder / "raw-v2.yaml").write_text(yaml.safe_dump(raw_v2), encoding="utf-8")
+
+    res1 = reconcile_data_directory(data_dir)
+    assert not res1.has_errors
+
+    v1_doc = yaml.safe_load((folder / "d-payments-v1.yaml").read_text(encoding="utf-8"))
+    v1_links = v1_doc["spec"]["links"]
+    assert (
+        v1_links[0]["url"]
+        == f"/d/{managed_dash_uid}/details?var-env=$env&${{__url_time_range}}#top"
+    )
+    assert v1_links[1] == {"title": "Related", "type": "dashboards", "tags": ["payments"]}
+    assert v1_links[2]["url"] == "https://jira.company.com/browse/PAY-1"
+    assert v1_links[3]["url"] == f"https://${{stack}}.grafana.net/d/{managed_dash_uid}"
+    assert v1_links[4]["url"] == "https://prometheus-01.grafana.net/api/prom"
+
+    panel_0 = v1_doc["spec"]["panels"][0]
+    assert panel_0["links"][0]["url"] == f"/d-solo/{managed_dash_uid}?panelId=2"
+    assert panel_0["fieldConfig"]["defaults"]["links"][0]["url"] == "/explore?left=%5B%5D"
+    assert (
+        panel_0["fieldConfig"]["overrides"][0]["properties"][0]["value"][0]["url"]
+        == f"/dashboards/f/{managed_folder_uid}/payments"
+    )
+    assert v1_doc["spec"]["panels"][1]["panels"][0]["links"][0]["url"] == "/alerting/list"
+
+    v2_doc = yaml.safe_load((folder / "d-payments-v2.yaml").read_text(encoding="utf-8"))
+    assert (
+        v2_doc["spec"]["links"][0]["url"]
+        == f"/d/{managed_dash_uid}/overview?var-host=${{__value.raw}}"
+    )
+    v2_panel_spec = v2_doc["spec"]["elements"]["panel-1"]["spec"]
+    assert v2_panel_spec["links"][0]["url"] == "/a/grafana-slo-app/slo"
+    v2_fc = v2_panel_spec["vizConfig"]["spec"]["fieldConfig"]
+    assert v2_fc["defaults"]["links"][0]["url"] == f"/d/{managed_dash_uid}"
+    assert v2_fc["overrides"][0]["properties"][0]["value"][0]["url"] == "/explore"
+
+    # Idempotentność po konwersji
+    res2 = reconcile_data_directory(data_dir)
+    assert not res2.has_errors
+    assert res2.written_files == []
+
+
+def test_builtin_validate_dashboard_links_warnings_only(tmp_path: Path) -> None:
+    """
+    Sprawdza wbudowaną wtyczkę `01_validate_dashboard_links.py`:
+    - Działa wyłącznie jako `WARNING` (kod wyjścia 0 nawet dla `--env prd`).
+    - Nie zgłasza ostrzeżeń dla zarządzanych UID (`d-...`/`f-...`), linków po tagach, dynamicznych `${...}` i URL-i zewnętrznych.
+    - Ostrzega przed prototypowymi UID dashboardów/folderów, krótkimi linkami `/goto/...` oraz zahardkodowanym hostem stacka,
+      sugerując używanie linków opartych na tagach (`type: 'dashboards'`).
+    """
+    managed_dash_uid = "d-0123456789abcdef0123"
+    managed_folder_uid = "f-0123456789abcdef0123"
+
+    # Część A: pełny przebieg z domyślnymi wtyczkami (mutator + validator)
+    data_dir = tmp_path / "grafana"
+    folder = data_dir / "Applications" / "Orders"
+    folder.mkdir(parents=True)
+
+    good_dash = {
+        "title": "Good Links",
+        "schemaVersion": 39,
+        "panels": [],
+        "links": [
+            {"title": "Managed Dash", "url": f"/d/{managed_dash_uid}/details"},
+            {"title": "Managed Folder", "url": f"/dashboards/f/{managed_folder_uid}/orders"},
+            {"title": "Dynamic UID", "url": "/d/${target_uid}"},
+            {"title": "Tags", "type": "dashboards", "tags": ["orders"]},
+            {"title": "Explore", "url": "/explore"},
+            {"title": "Runbook", "url": "https://wiki.company.com/runbook"},
+            {"title": "External /d path", "url": "https://jira.company.com/d/123"},
+        ],
+    }
+    bad_dash = {
+        "title": "Bad Links",
+        "schemaVersion": 39,
+        "panels": [],
+        "links": [
+            {"title": "Proto Dash", "url": "https://asdevstack.grafana.net/d/ad38x9k21/details"},
+            {"title": "Proto Solo", "url": "/d-solo/proto99"},
+            {"title": "Proto Folder", "url": "/dashboards/f/fe8abc123/team-folder"},
+            {"title": "Short URL", "url": "/goto/short123"},
+        ],
+    }
+    (folder / "good.json").write_text(json.dumps(good_dash), encoding="utf-8")
+    (folder / "bad.json").write_text(json.dumps(bad_dash), encoding="utf-8")
+
+    summary_a = tmp_path / "plan_a.md"
+    exit_a = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(data_dir),
+            "--env",
+            "prd",
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(summary_a),
+        ]
+    )
+    assert exit_a == 0
+    report_a = summary_a.read_text(encoding="utf-8")
+    assert "❌" not in report_a
+    assert "d-good-links.yaml" not in report_a
+    assert "unmanaged dashboard UID 'ad38x9k21'" in report_a
+    assert "unmanaged dashboard UID 'proto99'" in report_a
+    assert "unmanaged folder UID 'fe8abc123'" in report_a
+    assert "stack-specific Grafana short URL ('/goto/short123')" in report_a
+    assert "type: 'dashboards'" in report_a
+
+    # Mutator 04_relative_grafana_links.py równocześnie skrócił host na dysku
+    bad_doc = yaml.safe_load((folder / "d-bad-links.yaml").read_text(encoding="utf-8"))
+    assert bad_doc["spec"]["links"][0]["url"] == "/d/ad38x9k21/details"
+
+    # Część B: sam walidator bez mutatora — wychwytuje zahardkodowany host nawet dla poprawnego UID
+    only_val_plugins = tmp_path / "plugins_only_val"
+    (only_val_plugins / "validating").mkdir(parents=True)
+    shutil.copy2(
+        DEFAULT_PLUGINS_DIR / "validating" / "01_validate_dashboard_links.py",
+        only_val_plugins / "validating" / "01_validate_dashboard_links.py",
+    )
+
+    data_dir_b = tmp_path / "grafana_b"
+    folder_b = data_dir_b / "Applications" / "Orders"
+    folder_b.mkdir(parents=True)
+    hardcoded_dash = {
+        "title": "Hardcoded Host",
+        "schemaVersion": 39,
+        "panels": [],
+        "links": [
+            {
+                "title": "Prod Managed",
+                "url": f"https://asdevstack.grafana.net/d/{managed_dash_uid}",
+            }
+        ],
+    }
+    (folder_b / "hardcoded.json").write_text(json.dumps(hardcoded_dash), encoding="utf-8")
+
+    summary_b = tmp_path / "plan_b.md"
+    exit_b = cli_main(
+        [
+            "plan",
+            "--data-dir",
+            str(data_dir_b),
+            "--plugins-dir",
+            str(only_val_plugins),
+            "--env",
+            "prd",
+            "--skip-diff",
+            "--skip-gcx",
+            "--summary-file",
+            str(summary_b),
+        ]
+    )
+    assert exit_b == 0
+    report_b = summary_b.read_text(encoding="utf-8")
+    assert "❌" not in report_b
+    assert "hardcodes Grafana stack host 'asdevstack.grafana.net'" in report_b
+    assert "type: 'dashboards'" in report_b

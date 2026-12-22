@@ -1,11 +1,146 @@
 """Handler zasobu `Dashboard` (`dashboard.grafana.app/v1` oraz `v2`)."""
 
+from collections.abc import Iterator
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
 
-from grafana_normalizer import transformer
+from grafana_normalizer import config, transformer
 from grafana_normalizer.models import FileKind, ParsedFile
 from grafana_normalizer.resources.base import ResourceHandler, ResourceScope
+
+GRAFANA_UI_PATH_PREFIXES: tuple[str, ...] = (
+    "/d",
+    "/d-solo",
+    "/dashboards",
+    "/explore",
+    "/alerting",
+    "/a",
+    "/goto",
+)
+
+
+def matches_grafana_host(hostname: str) -> bool:
+    """Sprawdza, czy nazwa hosta pasuje do wzorców w `config.GRAFANA_LINK_HOSTS`."""
+    lowered = hostname.lower()
+    return any(
+        fnmatchcase(lowered, pattern.lower())
+        for pattern in config.GRAFANA_LINK_HOSTS
+        if pattern.strip()
+    )
+
+
+def is_grafana_ui_path(path: str) -> bool:
+    """Sprawdza, czy ścieżka URL prowadzi do widoku UI Grafany."""
+    return any(
+        path == prefix or path.startswith(f"{prefix}/")
+        for prefix in GRAFANA_UI_PATH_PREFIXES
+    )
+
+
+def _iter_field_config_links(
+    field_config: Any,
+    prefix: str,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Iteruje po linkach danych (`defaults.links` oraz `overrides[].properties[id=links]`)."""
+    if not isinstance(field_config, dict):
+        return
+
+    defaults = field_config.get("defaults")
+    if isinstance(defaults, dict):
+        default_links = defaults.get("links")
+        if isinstance(default_links, list):
+            for idx, link in enumerate(default_links):
+                if isinstance(link, dict):
+                    yield f"{prefix}.defaults.links[{idx}]", link
+
+    overrides = field_config.get("overrides")
+    if isinstance(overrides, list):
+        for o_idx, override in enumerate(overrides):
+            if not isinstance(override, dict):
+                continue
+            properties = override.get("properties")
+            if not isinstance(properties, list):
+                continue
+            for p_idx, prop in enumerate(properties):
+                if not isinstance(prop, dict) or prop.get("id") != "links":
+                    continue
+                prop_value = prop.get("value")
+                if isinstance(prop_value, list):
+                    for l_idx, link in enumerate(prop_value):
+                        if isinstance(link, dict):
+                            yield (
+                                f"{prefix}.overrides[{o_idx}].properties[{p_idx}].value[{l_idx}]",
+                                link,
+                            )
+
+
+def _iter_v1_panel_links(
+    panels: Any,
+    path_prefix: str,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Rekurencyjnie iteruje po linkach paneli i zagnieżdżonych wierszy (`row`) w dashboardzie v1."""
+    if not isinstance(panels, list):
+        return
+
+    for idx, panel in enumerate(panels):
+        if not isinstance(panel, dict):
+            continue
+        panel_label = f"{path_prefix}[{idx}]"
+        panel_links = panel.get("links")
+        if isinstance(panel_links, list):
+            for l_idx, link in enumerate(panel_links):
+                if isinstance(link, dict):
+                    yield f"{panel_label}.links[{l_idx}]", link
+
+        yield from _iter_field_config_links(
+            panel.get("fieldConfig"),
+            f"{panel_label}.fieldConfig",
+        )
+
+        nested_panels = panel.get("panels")
+        if isinstance(nested_panels, list):
+            yield from _iter_v1_panel_links(nested_panels, f"{panel_label}.panels")
+
+
+def iter_dashboard_link_objects(spec: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any]]]:
+    """
+    Iteruje po wszystkich obiektach linków w `spec` dashboardu v1 oraz v2:
+    - `spec.links` (linki na pasku dashboardu),
+    - dashboard v1: `spec.panels` (łącznie ze zwiniętymi wierszami `row`) oraz `fieldConfig`,
+    - dashboard v2: `spec.elements.<id>.spec.links` oraz `vizConfig.spec.fieldConfig`.
+    """
+    top_links = spec.get("links")
+    if isinstance(top_links, list):
+        for idx, link in enumerate(top_links):
+            if isinstance(link, dict):
+                yield f"spec.links[{idx}]", link
+
+    yield from _iter_v1_panel_links(spec.get("panels"), "spec.panels")
+
+    elements = spec.get("elements")
+    if isinstance(elements, dict):
+        for elem_id, elem_obj in elements.items():
+            if not isinstance(elem_obj, dict):
+                continue
+            elem_spec = elem_obj.get("spec")
+            if not isinstance(elem_spec, dict):
+                continue
+            elem_label = f"spec.elements.{elem_id}.spec"
+            elem_links = elem_spec.get("links")
+            if isinstance(elem_links, list):
+                for l_idx, link in enumerate(elem_links):
+                    if isinstance(link, dict):
+                        yield f"{elem_label}.links[{l_idx}]", link
+
+            viz_config = elem_spec.get("vizConfig")
+            if isinstance(viz_config, dict):
+                viz_spec = viz_config.get("spec")
+                if isinstance(viz_spec, dict):
+                    yield from _iter_field_config_links(
+                        viz_spec.get("fieldConfig"),
+                        f"{elem_label}.vizConfig.spec.fieldConfig",
+                    )
 
 
 def _is_builtin_v2_annotation(item: Any) -> bool:

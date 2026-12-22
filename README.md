@@ -56,8 +56,8 @@ Produkcyjny, zunifikowany silnik GitOps w Pythonie (`grafana_normalizer`) do zar
 │   │   └── recordingrule.py            # Handler `RecordingRule`
 │   └── plugins/                        # Wtyczki CI (`mutating/` -> `validating/`) z deklaratywnymi nagłówkami
 │       ├── loader.py                   # Loader, deklaratywne filtry (`KINDS`, `ENVS`, `EXCLUDE_FOLDERS`, `SEVERITY`) i inspekcja CLI
-│       ├── mutating/                   # 01_dashboard_folder_tags.py, 02_strip_alert_panel_links.py, 03_alertrule_folder_labels.py
-│       └── validating/                 # _example_alertrule_quality.py
+│       ├── mutating/                   # 01_dashboard_folder_tags.py, 02_strip_alert_panel_links.py, 03_alertrule_folder_labels.py, 04_relative_grafana_links.py
+│       └── validating/                 # 01_validate_dashboard_links.py, _example_alertrule_quality.py
 ├── tests/                              # Zestaw testów jednostkowych i integracyjnych (`pytest`)
 └── pyproject.toml                      # Konfiguracja projektu, zależności oraz narzędzi (`pytest`, `ruff`, `pyright`)
 ```
@@ -171,6 +171,7 @@ Wszystkie domyślne ścieżki, limity walidacji oraz kanoniczne wersje API Kuber
   - `MAX_GRAFANA_FOLDER_DEPTH = 5` — folder główny (`L0`, np. `Applications/`) + maks. 4 poziomy podfolderów w Grafanie (`L1..L4`), zgodnie z limitem API Grafany.
   - `FOLDER_MANIFEST_NAME = "folder.yaml"`, `OWNER_FILE_NAME = "folder_owner.yaml"`, `MAX_FOLDER_OWNER_LENGTH = 6`.
   - `VALIDATING_EXCLUDE_FOLDERS: tuple[str, ...] = ()` — globalne wzorce ścieżek folderów pomijane przez wszystkie wtyczki walidujące (np. `("**/Sandbox", "Infrastructure/Lab")`).
+  - `GRAFANA_LINK_HOSTS: tuple[str, ...] = ("*.grafana.net",)` — wzorce hostów Grafany Cloud zamieniane na ścieżki względne w linkach dashboardów przez `04_relative_grafana_links.py` i sprawdzane przez `01_validate_dashboard_links.py`.
 - **Kanoniczne wersje API Grafany Cloud:**
   - `CANONICAL_FOLDER_API_VERSION = "folder.grafana.app/v1"`
   - `CANONICAL_DASHBOARD_V1_API_VERSION = "dashboard.grafana.app/v1"` *(klasyczne eksporty JSON v1)*
@@ -189,7 +190,9 @@ Gdy Grafana Cloud podbije którąś wersję API (np. `iam.grafana.app` lub `rule
    - Domyślna [`01_dashboard_folder_tags.py`](grafana_normalizer/plugins/mutating/01_dashboard_folder_tags.py) dopisuje bazowe tagi do `spec.tags` dashboardów na podstawie folderu (`Applications/<App>` $\rightarrow$ `app`, `<slug>`; `Infrastructure/<Cloud>` $\rightarrow$ `infra`, `<slug>`, z opcjonalnym prefiksem `<env>`).
    - Domyślna [`02_strip_alert_panel_links.py`](grafana_normalizer/plugins/mutating/02_strip_alert_panel_links.py) usuwa z `AlertRule` powiązania z panelami dashboardów (`spec.panelRef` oraz `spec.annotations.__dashboardUid__` / `__panelId__`).
    - Domyślna [`03_alertrule_folder_labels.py`](grafana_normalizer/plugins/mutating/03_alertrule_folder_labels.py) uzupełnia brakujące etykiety `spec.labels` w `AlertRule` na podstawie folderu (`Applications/<App>` $\rightarrow$ `domain: app`, `application: <slug>`; `Infrastructure/<Platform>` $\rightarrow$ `domain: infra`, `platform: <slug>`, bez nadpisywania ręcznych wartości autora).
+   - Domyślna [`04_relative_grafana_links.py`](grafana_normalizer/plugins/mutating/04_relative_grafana_links.py) zamienia pełne adresy `*.grafana.net` (zgodnie z `GRAFANA_LINK_HOSTS`) w linkach dashboardów v1 i v2 (`spec.links`, linki paneli, `fieldConfig`, zwinięte wiersze `row`) na bezpieczne ścieżki względne `/...`, zachowując query string, zmienne `${...}` i fragmenty, a linki zewnętrzne/tagowe pozostawiając nietknięte.
 2. **`plugins/validating/*.py`** — uruchamiane w trybie `plan` (oraz `plan --live`) **wyłącznie dla zasobów dodanych lub zmodyfikowanych (`CREATE` / `UPDATE`)**, dzięki czemu nowe reguły jakości nie blokują PR-ów z powodu nietkniętych starych plików.
+   - Domyślna [`01_validate_dashboard_links.py`](grafana_normalizer/plugins/validating/01_validate_dashboard_links.py) działa wyłącznie jako `WARNING` (`SEVERITY = "warning"`) i ostrzega przed linkami zależnymi od stacka: zahardkodowanymi hostami `*.grafana.net`, krótkimi linkami `/goto/...` oraz niezarządzanymi UID-ami dashboardów (`/d/...`, `/d-solo/...`) i folderów (`/dashboards/f/...`), sugerując używanie linków opartych na tagach (`type: "dashboards"`).
 
 ### Deklaratywny nagłówek na górze wtyczki (wszystkie pola opcjonalne)
 Wszystkie filtry ocenia sam loader **przed** wywołaniem `mutate()` / `validate()` — dzięki temu kod funkcji pozostaje krótki i wolny od `if`-ologii per stack:
