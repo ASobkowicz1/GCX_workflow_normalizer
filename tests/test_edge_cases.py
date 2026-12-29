@@ -618,6 +618,43 @@ def test_extract_error_detail_various_cases() -> None:
     assert "invalid datasource UID 'prom-fake'" in msg_clean
     assert "Auto-approval" not in msg_clean
 
+    # 4. Błąd z prefiksem `✘`, kolorami ANSI oraz treścią OpenAPI (nie może zostać odfiltrowany!)
+    stderr_openapi = (
+        '\x1b[31m✘\x1b[0m AlertRule/a-123: spec.noDataState: Unsupported value: "OK": '
+        'supported values: "Alerting", "NoData", "Ok", "KeepLast"\n'
+        "✘ 0 resources pushed, 1 error\n"
+    )
+    msg_openapi = _extract_error_detail("", stderr_openapi, default_code=4)
+    assert 'spec.noDataState: Unsupported value: "OK"' in msg_openapi
+    assert "supported values" in msg_openapi
+    assert "0 resources pushed" not in msg_openapi
+    assert "\x1b[" not in msg_openapi
+
+    # 5. Fallback na surową linię bez dopasowanego słowa kluczowego zamiast ogólnego exit code 4
+    stderr_raw = "field 'foo' does not match pattern '^[a-z]+$'"
+    msg_raw = _extract_error_detail("", stderr_raw, default_code=4)
+    assert msg_raw == "field 'foo' does not match pattern '^[a-z]+$'"
+
+    # 6. Dokładny format logfmt z `gcx` (`WARN` / `⚠` + pole `err="..."`)
+    stderr_logfmt = (
+        'WARN Failed to push resource gvk="rules.alerting.grafana.app/v1beta1, Kind=AlertRule" '
+        'name=a-123 dryRun=false source=.\\grafana\\a-123.yaml '
+        'err="422 Invalid: spec.noDataState: Unsupported value: \\"OK\\""\n'
+        "✘ 0 resources pushed, 1 errors\n"
+        "warn: 1 resource(s) failed to push\n"
+    )
+    msg_logfmt = _extract_error_detail("", stderr_logfmt, default_code=4)
+    assert msg_logfmt == '422 Invalid: spec.noDataState: Unsupported value: "OK"'
+
+    stderr_logfmt_warn_icon = (
+        '⚠ Failed to push resource gvk="rules.alerting.grafana.app/v1beta1, Kind=AlertRule" '
+        'name=a-123 dryRun=false err="422 Invalid: bad field"'
+    )
+    assert (
+        _extract_error_detail("", stderr_logfmt_warn_icon, default_code=4)
+        == "422 Invalid: bad field"
+    )
+
 
 def test_batch_auto_diagnostics_reports_all_failures(capsys) -> None:
     """

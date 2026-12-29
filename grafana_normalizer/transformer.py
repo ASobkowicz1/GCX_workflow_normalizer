@@ -201,6 +201,12 @@ def normalize_alertrule(parsed: ParsedFile, folder_uid: str, alert_uid: str) -> 
     else:
         raise ValueError("unsupported alert rule format")
 
+    # Schemat `rules.alerting.grafana.app/v1beta1` wymaga CamelCase `Ok` zamiast `OK` z eksportu UI
+    for state_key in ("noDataState", "execErrState"):
+        state_val = spec.get(state_key)
+        if isinstance(state_val, str) and state_val.strip().upper() == "OK":
+            spec[state_key] = "Ok"
+
     if (
         "notificationSettings" in spec
         and isinstance(spec["notificationSettings"], dict)

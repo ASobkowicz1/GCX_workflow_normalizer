@@ -353,3 +353,58 @@ def test_normalize_alertrule_skips_empty_first_group_and_omits_expr_zero_rtr() -
         normalize_alertrule(empty_parsed, "f-11111111111111111111", "a-22222222222222222222")
     with pytest.raises(ValueError, match="contains no valid rules"):
         normalize_recordingrule(empty_parsed, "f-11111111111111111111", "r-22222222222222222222")
+
+
+def test_normalize_alertrule_normalizes_ok_states_to_v1beta1_camel_case() -> None:
+    """Sprawdza normalizację `OK` -> `Ok` dla `noDataState` i `execErrState` (eksport UI oraz manifest k8s)."""
+    ui_parsed = ParsedFile(
+        path=Path("ui-ok-state.yaml"),
+        kind=FileKind.RAW_UI_ALERTRULE,
+        data={
+            "apiVersion": 1,
+            "groups": [
+                {
+                    "name": "g1",
+                    "interval": "1m",
+                    "rules": [
+                        {
+                            "title": "OK States UI",
+                            "condition": "A",
+                            "noDataState": "OK",
+                            "execErrState": "OK",
+                            "data": [
+                                {
+                                    "refId": "A",
+                                    "datasourceUid": "prom-1",
+                                    "model": {"expr": "up == 0"},
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    ui_res = normalize_alertrule(ui_parsed, "f-11111111111111111111", "a-22222222222222222222")
+    assert ui_res["spec"]["noDataState"] == "Ok"
+    assert ui_res["spec"]["execErrState"] == "Ok"
+
+    k8s_parsed = ParsedFile(
+        path=Path("k8s-ok-state.yaml"),
+        kind=FileKind.RAW_UI_ALERTRULE,
+        data={
+            "apiVersion": "rules.alerting.grafana.app/v1beta1",
+            "kind": "AlertRule",
+            "metadata": {"name": "raw-k8s-ok"},
+            "spec": {
+                "title": "OK State K8s",
+                "noDataState": "OK",
+                "execErrState": "Error",
+                "trigger": {"interval": "1m"},
+                "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+            },
+        },
+    )
+    k8s_res = normalize_alertrule(k8s_parsed, "f-11111111111111111111", "a-33333333333333333333")
+    assert k8s_res["spec"]["noDataState"] == "Ok"
+    assert k8s_res["spec"]["execErrState"] == "Error"

@@ -108,29 +108,63 @@ def _format_command_header(
     return f"{prefix}: {' '.join(cmd_display)}"
 
 
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+GCX_LOGFMT_ERR_RE = re.compile(r'\berr="((?:[^"\\]|\\.)+)"')
+
+
 def _extract_error_detail(stdout: str, stderr: str, default_code: int) -> str:
     """Wyciąga najbardziej czytelną informację o przyczynie błędu z wyjścia GCX."""
     combined = f"{stderr}\n{stdout}"
     reasons: list[str] = []
+    fallback_lines: list[str] = []
     for raw_line in combined.splitlines():
-        line = raw_line.strip()
+        line = ANSI_ESCAPE_RE.sub("", raw_line).strip()
         if not line:
             continue
-        if "Auto-approval enabled" in line or "does not support server-side dry-run" in line:
+        if (
+            "Auto-approval enabled" in line
+            or "does not support server-side dry-run" in line
+            or "skipped (server-side dry-run unsupported" in line
+        ):
             continue
         # Filtrujemy linie-liczniki GCX (np. "warn: 2 resource(s) failed to delete", "✘ 0 resources deleted, 2 errors")
         if re.search(r"^warn:\s*\d+\s*resource\(s\)\s*failed", line, re.IGNORECASE):
             continue
         if re.search(
-            r"^[✘✔⚠❌]\s*\d+\s*resources?\s*(deleted|pushed|created|errors?)",
+            r"^[✘✔⚠❌]\s*\d+\s*resources?\s*(deleted|pushed|created|updated|validated|errors?)",
             line,
             re.IGNORECASE,
         ):
             continue
-        if line.startswith(("❌", "⚠", "✔", "✘")):
+        if re.search(
+            r"^\d+\s*resources?\s*(deleted|pushed|created|updated|validated)",
+            line,
+            re.IGNORECASE,
+        ):
             continue
+        if line.startswith("✔"):
+            continue
+
+        err_match = GCX_LOGFMT_ERR_RE.search(line)
+        if err_match:
+            extracted = (
+                err_match.group(1)
+                .replace('\\"', '"')
+                .replace("\\\\", "\\")
+                .strip()
+            )
+            if extracted:
+                reasons.append(extracted)
+                continue
+
+        is_error_prefixed = line.startswith(("✘", "❌"))
+        if line.startswith(("✘", "❌", "⚠")):
+            line = line.lstrip("✘❌⚠").strip()
+            if not line:
+                continue
+
         lower = line.lower()
-        if any(
+        if is_error_prefixed or any(
             kw in lower
             for kw in (
                 "error",
@@ -144,13 +178,27 @@ def _extract_error_detail(stdout: str, stderr: str, default_code: int) -> str:
                 "required",
                 "bad request",
                 "unprocessable",
+                "unsupported",
+                "supported values",
+                "must be",
+                "forbidden",
+                "not found",
+                "validation",
+                "spec.",
+                "metadata.",
             )
         ):
             reasons.append(line)
+        else:
+            fallback_lines.append(line)
 
     if reasons:
         unique = list(dict.fromkeys(reasons))
-        return "; ".join(unique[:3])
+        return "; ".join(unique[:5])
+
+    if fallback_lines:
+        unique_fallback = list(dict.fromkeys(fallback_lines))
+        return "; ".join(unique_fallback[:5])
 
     if default_code == 4:
         return "Rejected by Grafana API (exit code 4: Schema/field validation error or parent folder restriction)"
