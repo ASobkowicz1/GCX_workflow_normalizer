@@ -1538,3 +1538,89 @@ def test_builtin_validate_dashboard_links_warnings_only(tmp_path: Path) -> None:
     assert "❌" not in report_b
     assert "hardcodes Grafana stack host 'asdevstack.grafana.net'" in report_b
     assert "type: 'dashboards'" in report_b
+
+
+def test_builtin_unpause_alertrules_plugin(tmp_path: Path) -> None:
+    """
+    Sprawdza wbudowaną wtyczkę `05_unpause_alertrules.py`:
+    - Usuwa `paused` / `isPaused` z `AlertRule` (zarówno z eksportu UI, jak i manifestu k8s).
+    - Domyślnie nie dotyka `RecordingRule` (`spec.paused: True` pozostaje zachowane).
+    - Jest w 100% idempotentna przy kolejnym przebiegu.
+    """
+    data_dir = tmp_path / "grafana"
+    folder = data_dir / "Applications" / "Checkout"
+    folder.mkdir(parents=True)
+
+    raw_ui_alert = {
+        "apiVersion": 1,
+        "groups": [
+            {
+                "name": "checkout-alerts",
+                "folder": "Checkout",
+                "interval": "1m",
+                "rules": [
+                    {
+                        "uid": "ui-paused-alert",
+                        "title": "UI Paused Alert",
+                        "condition": "A",
+                        "isPaused": True,
+                        "data": [
+                            {
+                                "refId": "A",
+                                "datasourceUid": "prom-1",
+                                "model": {"expr": "up == 0"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    raw_k8s_alert = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "AlertRule",
+        "metadata": {"name": "raw-k8s-paused", "uid": "raw-k8s-paused"},
+        "spec": {
+            "title": "K8s Paused Alert",
+            "paused": True,
+            "isPaused": True,
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "up == 0"}}},
+        },
+    }
+    raw_k8s_recording = {
+        "apiVersion": "rules.alerting.grafana.app/v1beta1",
+        "kind": "RecordingRule",
+        "metadata": {"name": "raw-rec-paused", "uid": "raw-rec-paused"},
+        "spec": {
+            "title": "Checkout Rate",
+            "metric": "checkout:req:rate5m",
+            "targetDatasourceUID": "prom-1",
+            "paused": True,
+            "trigger": {"interval": "1m"},
+            "expressions": {"A": {"source": True, "model": {"expr": "rate(http_requests_total[5m])"}}},
+        },
+    }
+
+    (folder / "ui-alert.yaml").write_text(yaml.safe_dump(raw_ui_alert), encoding="utf-8")
+    (folder / "k8s-alert.yaml").write_text(yaml.safe_dump(raw_k8s_alert), encoding="utf-8")
+    (folder / "k8s-rec.yaml").write_text(yaml.safe_dump(raw_k8s_recording), encoding="utf-8")
+
+    res1 = reconcile_data_directory(data_dir)
+    assert not res1.has_errors
+
+    ui_doc = yaml.safe_load((folder / "a-ui-paused-alert.yaml").read_text(encoding="utf-8"))
+    assert "paused" not in ui_doc["spec"]
+    assert "isPaused" not in ui_doc["spec"]
+
+    k8s_doc = yaml.safe_load((folder / "a-k8s-paused-alert.yaml").read_text(encoding="utf-8"))
+    assert "paused" not in k8s_doc["spec"]
+    assert "isPaused" not in k8s_doc["spec"]
+
+    rec_doc = yaml.safe_load((folder / "r-checkout-rate.yaml").read_text(encoding="utf-8"))
+    assert rec_doc["spec"]["paused"] is True
+
+    # Idempotentność po odpauzowaniu
+    res2 = reconcile_data_directory(data_dir)
+    assert not res2.has_errors
+    assert res2.written_files == []
